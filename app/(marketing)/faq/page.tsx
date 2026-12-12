@@ -22,6 +22,6 @@ export default function FaqPage() {
       <FaqList items={[...FAQS].sort((a, b) => b.date.localeCompare(a.date)).map(f => ({ ...f, id: faqId(f.q) }))} />
       <p className={s.cta}>Still unsure? <Link href="/">Start a free phone</Link> and see for yourself.</p>
     </main>
-    <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd()).replace(/</g, "\u003c") }} />
+    <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd()).replace(/</g, "\\u003c") }} />
   </div>;
 }
