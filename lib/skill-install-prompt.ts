@@ -34,6 +34,7 @@ export const SKILL_AGENTS: SkillAgent[] = [
 ];
 
 /** Self-host passes its own base so agents get local URLs; the hosted page keeps HOSTED. */
+// TODO(skills.sh): switch this install line to `npx skills add codewarnab/emuly` so installs count toward the skills.sh listing (needs a careful update; the URL install also drives skill updates).
 export function skillInstallPrompt(base: string = HOSTED) {
   const BASE = base.replace(/\/$/, "") || HOSTED;
   const table = SKILL_AGENTS.map(a => a.path

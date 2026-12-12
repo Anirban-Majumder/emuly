@@ -5,6 +5,7 @@
 import { AGENT_RUNBOOK_VERSION, SKILL_NAME, setupOsIds, setupOsUrl, setupShared, skillUrl } from "./agent-runbook";
 import { SELF_HOST } from "./selfhost";
 
+// TODO(skills.sh): switch this install line to `npx skills add codewarnab/emuly` so installs count toward the skills.sh listing (needs a careful update; the URL install also drives skill updates).
 function prompt(baseUrl: string, keyLine: string) {
   const base = baseUrl.replace(/\/$/, "");
   const osLinks = setupOsIds().map(id => `  - ${id}: ${setupOsUrl(base, id)}`).join("\n");

@@ -32,6 +32,7 @@ export function skillUpdate(request: Request | undefined, latest: string, baseUr
       + "and show the command (`with_node`, with your agent id). "
       + "If the user approves, run it, then read the new SKILL.md. If not, continue with this copy. "
       + "If you have no installed skill, ignore this.",
+    // TODO(skills.sh): switch this install line to `npx skills add codewarnab/emuly` so installs count toward the skills.sh listing (needs a careful update; the URL install also drives skill updates).
     with_node: `npx skills add ${base} -g -a <your agent id> -y`,
     without_node: `Read ${base}/.well-known/skills/index.json. Download each file in "files" from `
       + `${base}/.well-known/skills/${skill}/<file> into <your skills folder>/${skill}/. Keep the paths.`,

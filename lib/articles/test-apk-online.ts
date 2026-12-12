@@ -23,6 +23,7 @@ export const APK_ONLINE: Article = {
       { list: [
         ["Drag and drop", "Drop one APK, up to 1 GiB, on the phone page. Or paste a direct URL, so the phone downloads the file itself."],
         ["Ask your agent", "On the phone page, click **Test my app** or **Install an APK** under \"Copy a prompt for your agent\". Paste the prompt into your agent. It builds or installs the app, tests the main flows and sends you screenshots of each problem."],
+        // TODO(skills.sh): switch this install line to `npx skills add codewarnab/emuly` so installs count toward the skills.sh listing (needs a careful update; the URL install also drives skill updates).
         ["The agent skill", "Run `npx skills add https://emuly.xyz -g -y` once. After that, tell your agent \"test this APK on Emuly\" in any chat."],
         ["The emuly CLI", "Run `emuly install <phone> app.apk`. It sends large files in parts and accepts the `-r`, `-t`, `-g` and `-d` flags of `adb install`."],
         ["The API", "Send `POST /v1/phones/{id}/app-installs` with an HTTPS URL or an upload, then poll the job until it is done. This fits CI."],

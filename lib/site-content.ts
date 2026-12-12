@@ -73,6 +73,7 @@ const faqMarkdown = (base: string) =>
   FAQS.map(f => `### ${f.q}\n\n${f.a}${f.link ? ` [${f.link.text}](${trim(base)}${f.link.href}.md).` : ""}`).join("\n\n");
 
 /** The landing page as Markdown: GET /index.md, or GET / with Accept: text/markdown. */
+// TODO(skills.sh): switch this install line to `npx skills add codewarnab/emuly` so installs count toward the skills.sh listing (needs a careful update; the URL install also drives skill updates).
 export function homeMarkdown(base: string) {
   const b = trim(base);
   return `# Run an Android emulator in the cloud. Free.
