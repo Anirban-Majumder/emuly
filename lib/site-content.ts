@@ -206,6 +206,8 @@ export const faqJsonLd = () => faqPage(FAQS);
 export function jsonLd(base: string) {
   const b = trim(base);
   return [
+    // Tells Google the site's name, so results show "Emuly" rather than "emuly.xyz".
+    { "@context": "https://schema.org", "@type": "WebSite", name: SITE_NAME, alternateName: ["emuly.xyz", "Emuly cloud Android emulator"], url: `${b}/` },
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
@@ -215,6 +217,10 @@ export function jsonLd(base: string) {
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Web, Android",
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      image: `${b}/opengraph-image.png`,
+      isAccessibleForFree: true,
+      license: "https://opensource.org/licenses/MIT",
+      author: { "@type": "Person", name: "codewarnab", url: "https://github.com/codewarnab" },
       sameAs: [REPO_URL],
     },
     // Structured data must match visible text, so list only the questions the landing page shows.
