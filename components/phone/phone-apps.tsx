@@ -365,10 +365,9 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     + "It sends the APK straight to the phone, so the daily Emuly upload limit does not apply. If the emuly CLI is missing, set it up first with the emuly-playbook skill.";
   const quotaLimit = quota?.limitMb ? `${quota.limitMb} MB ` : "";
   const quotaBox = quota?.needsUpdate ? <div className={s.alert} role="alert">
-    <p>You reached today&apos;s {quotaLimit}limit for APK uploads through Emuly. Update this phone, then install again: the APK then goes straight to the phone, with no limit. Other phone actions still work.</p>
+    <p>Daily {quotaLimit}upload limit reached. Update this phone to upload with no limit.</p>
   </div> : quotaPrompt && <div className={s.alert} role="alert">
-    <p>You reached today&apos;s {quotaLimit}limit for APK uploads through Emuly, and this network blocks the direct upload to the phone.
-      Ask your coding agent to install it instead: it sends the APK straight to the phone, with no limit. Other phone actions still work.</p>
+    <p>Daily {quotaLimit}upload limit reached. Ask your agent to install it: it has no limit.</p>
     <CopyButton text={quotaPrompt} label="Copy prompt" toast="Prompt copied. Paste it into your coding agent" />
   </div>;
   const errorBox = error && <div className={s.alert} role="alert">
