@@ -1007,9 +1007,9 @@ async function installByChunks(id, path, bytes, allowDowngrade) {
           const response = await fetch(`${direct.url}/app-installs/${operation.id}/content`, { method: "PUT", body: chunk,
             headers: { ...headers, authorization: `Emuly-Chunk ${direct.ticket}` }, signal: AbortSignal.timeout(60_000) });
           if (response.ok) { console.error(`emuly install: sent ${Math.min(offset + APP_CHUNK, bytes.length)} of ${bytes.length} bytes (direct)`); continue; }
-          console.error(`emuly install: the phone refused a direct chunk (${response.status}). Sending the rest through Emuly.`);
+          console.error(`emuly install: the phone refused a direct chunk (${response.status}). Trying a fresh direct link once, then Emuly.`);
         } catch (error) {
-          console.error(`emuly install: the phone's direct URL failed (${error.message}). Sending the rest through Emuly.`);
+          console.error(`emuly install: the phone's direct URL failed (${error.message}). Trying a fresh direct link once, then Emuly.`);
         }
         // One fresh ticket before the relay: the relay has a daily limit, the direct path has none.
         const fresh = await emulyFetch(`${base}/${operation.id}${refreshed ? "" : "?direct=1"}`, { method: "GET" }).catch(() => ({}));
