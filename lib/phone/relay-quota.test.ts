@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@libsql/client";
-import { addRelayBytes, relayBytesToday } from "./relay-quota.ts";
+import { addRelayBytes, relayAllowance, relayBytesToday, relayDailyLimit, RELAY_DAILY_BYTES } from "./relay-quota.ts";
 
 async function db() {
   const client = createClient({ url: ":memory:" });
@@ -33,4 +33,20 @@ test("ignores zero and bad sizes", async () => {
   const client = await db();
   assert.equal(await addRelayBytes(client, 1, 0, day), 0);
   assert.equal(await addRelayBytes(client, 1, -5, day), 0);
+});
+
+test("allowance is 500 MB a day, shared by the user, and resets at UTC midnight", async () => {
+  const client = await db();
+  assert.equal(RELAY_DAILY_BYTES, 500 * 1024 * 1024);
+  await addRelayBytes(client, 1, 200 * 1024 * 1024, day);
+  const now = await relayAllowance(client, 1, day, RELAY_DAILY_BYTES);
+  assert.deepEqual(now, { used: 200 * 1024 * 1024, limit: RELAY_DAILY_BYTES, left: 300 * 1024 * 1024, resetsAt: "2026-12-14T00:00:00.000Z" });
+  await addRelayBytes(client, 1, 400 * 1024 * 1024, day);
+  assert.equal((await relayAllowance(client, 1, day, RELAY_DAILY_BYTES)).left, 0);
+  assert.equal((await relayAllowance(client, 1, day + 86_400_000, RELAY_DAILY_BYTES)).left, RELAY_DAILY_BYTES);
+});
+
+test("EMULY_RELAY_DAILY_MB changes the limit only when it is a positive whole number", () => {
+  assert.equal(relayDailyLimit("1024"), 1024 * 1024 * 1024);
+  for (const bad of [undefined, "", "0", "-5", "1.5", "abc"]) assert.equal(relayDailyLimit(bad), RELAY_DAILY_BYTES);
 });
