@@ -619,4 +619,14 @@ export const MIGRATIONS = [
   // device_type is "singleDevice" or "multiDevice". NULL for passkeys saved before this column.
   `ALTER TABLE passkeys ADD COLUMN backed_up INTEGER;`,
   `ALTER TABLE passkeys ADD COLUMN device_type TEXT;`,
+  // APK bytes each user sent through the Vercel relay (PUT app-installs/<id>/content) per UTC day,
+  // for the daily relay limit (lib/phone/relay-quota.ts). Direct chunks and URL installs are not counted.
+  // Rows older than 7 days are deleted on write.
+  `CREATE TABLE relay_upload_bytes (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day     TEXT NOT NULL,
+    bytes   INTEGER NOT NULL,
+    PRIMARY KEY(user_id, day)
+  );
+  CREATE INDEX relay_upload_bytes_day ON relay_upload_bytes(day);`,
 ];
