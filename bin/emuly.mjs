@@ -1012,8 +1012,11 @@ async function installByChunks(id, path, bytes, allowDowngrade) {
           console.error(`emuly install: the phone's direct URL failed (${error.message}). Sending the rest through Emuly.`);
         }
         // One fresh ticket before the relay: the relay has a daily limit, the direct path has none.
-        direct = refreshed ? undefined : (await emulyFetch(`${base}/${operation.id}?direct=1`, { method: "GET" }).catch(() => ({}))).direct;
+        const fresh = await emulyFetch(`${base}/${operation.id}${refreshed ? "" : "?direct=1"}`, { method: "GET" }).catch(() => ({}));
+        direct = refreshed ? undefined : fresh.direct;
         refreshed = true;
+        // A failed request can still have reached the phone (a lost reply): go on from what the phone has.
+        if (Number.isSafeInteger(fresh.bytesReceived) && fresh.bytesReceived > offset) { offset = fresh.bytesReceived - APP_CHUNK; continue; }
         if (direct) { offset -= APP_CHUNK; continue; }
       }
       // Over the daily relay limit this throws 429 relay_quota_exceeded; its message names the ways forward.

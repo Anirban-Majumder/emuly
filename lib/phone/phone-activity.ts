@@ -41,6 +41,9 @@ export async function recordPhoneAgentAction({ userId, phoneId, agentKeyId, labe
 export async function recordPhoneInstall({ userId, phoneId, message, meta, at = Date.now() }: {
   userId: number; phoneId: string; message: string; meta: Record<string, unknown>; at?: number;
 }) {
-  await asyncDb().execute({ sql: "INSERT INTO events (user_id, phone_id, ts, kind, message, meta) VALUES (?, ?, ?, 'action', ?, ?)",
-    args: [userId, phoneId, new Date(at).toISOString(), redact(message), JSON.stringify(meta)] });
+  // A retried create returns the same operation: write its start once, so direct and relay counts stay true.
+  const operationId = typeof meta.operation_id === "string" ? meta.operation_id : null;
+  await asyncDb().execute({ sql: `INSERT INTO events (user_id, phone_id, ts, kind, message, meta) SELECT ?, ?, ?, 'action', ?, ?
+      WHERE ? IS NULL OR NOT EXISTS (SELECT 1 FROM events WHERE phone_id = ? AND kind = 'action' AND json_extract(meta, '$.operation_id') = ?)`,
+    args: [userId, phoneId, new Date(at).toISOString(), redact(message), JSON.stringify(meta), operationId, phoneId, operationId] });
 }

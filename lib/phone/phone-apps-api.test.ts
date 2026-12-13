@@ -249,7 +249,7 @@ test("relay chunks under the daily limit pass and are counted", async () => {
   assert.deepEqual(added, [MB]);
 });
 
-test("over the daily limit a relay chunk gets 429 with the direct fix, before the runner sees it", async () => {
+test("over the daily limit a relay chunk gets 429 with the direct fix, and the install is cancelled", async () => {
   const { api, calls, added } = relayApi({ left: MB / 2 });
   const response = await api(chunk(MB), "one", ["app-installs", OP, "content"]);
   assert.equal(response.status, 429);
@@ -257,11 +257,12 @@ test("over the daily limit a relay chunk gets 429 with the direct fix, before th
   assert.equal(body.error, "relay_quota_exceeded");
   assert.deepEqual(body.fix, { method: "POST", path: "/v1/phones/one/app-installs?direct=1" });
   assert.equal(body.resets_at, "2026-12-14T00:00:00.000Z");
-  assert.deepEqual(calls, []); assert.deepEqual(added, []);
+  // The chunk never reaches the phone; the cancel frees the install slot.
+  assert.deepEqual(calls, [`POST /app-installs/${OP}/cancel`]); assert.deepEqual(added, []);
 });
 
-test("an agent upload over 16 MiB gets a direct ticket without ?direct=1, and the limit does not apply", async () => {
-  const { api, logs } = relayApi({ left: 0, ticket: true });
+test("an agent upload over 16 MiB gets a direct ticket without ?direct=1", async () => {
+  const { api, logs } = relayApi({ left: 400 * MB, ticket: true });
   const response = await api(create(100 * MB), "one", ["app-installs"]);
   assert.equal(response.status, 202);
   assert.equal((await response.json()).direct.url, "https://cs-8000.app.github.dev");
@@ -283,4 +284,27 @@ test("a small agent upload without ?direct=1 stays on the relay while bytes are 
   assert.equal(response.status, 202);
   assert.equal((await response.json()).direct, undefined);
   assert.match(logs[0]!, /via relay/);
+});
+
+test("with ?direct=1 the limit does not apply to an agent upload", async () => {
+  const { api, logs } = relayApi({ left: 0, ticket: true });
+  const response = await api(create(100 * MB, "?direct=1"), "one", ["app-installs"]);
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).direct.url, "https://cs-8000.app.github.dev");
+  assert.match(logs[0]!, /via direct/);
+});
+
+test("an agent that did not ask for ?direct=1 and is over the bytes left is refused, even with a ticket", async () => {
+  const { api, calls } = relayApi({ left: 10 * MB, ticket: true });
+  const response = await api(create(100 * MB), "one", ["app-installs"]);
+  assert.equal(response.status, 429);
+  assert.deepEqual(calls, ["POST /app-installs", `POST /app-installs/${OP}/cancel`]);
+});
+
+test("a browser over the bytes left with a direct ticket keeps its upload", async () => {
+  const { api } = relayApi({ left: 10 * MB, ticket: true, authKind: "session" });
+  const request = create(100 * MB);
+  request.headers.set("origin", "https://emuly.test");
+  const response = await api(request, "one", ["app-installs"]);
+  assert.equal(response.status, 202);
 });

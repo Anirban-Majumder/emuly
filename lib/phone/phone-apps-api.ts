@@ -93,7 +93,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
   async function quotaReply(userId: number, phoneId: string, allowance: RelayAllowance, directPossible: boolean, logEvent = true) {
     console.log(`[relay-quota] limit user=${userId} phone=${phoneId} used=${allowance.used} limit=${allowance.limit}`);
     // A refused chunk is retried by clients; only the refused create goes to the activity log.
-    if (logEvent) await safeLog({ userId, phoneId, message: "Relay upload limit reached: APK uploads now go straight to the phone",
+    if (logEvent) await safeLog({ userId, phoneId, message: "Relay upload limit reached: APK upload refused, a direct upload still works",
       meta: { used_bytes: allowance.used, limit_bytes: allowance.limit } });
     return Response.json(relayQuotaBody(phoneId, allowance, directPossible), { status: 429, headers: { ...headers, "Retry-After": String(Math.max(60, Math.ceil((Date.parse(allowance.resetsAt) - Date.now()) / 1000))) } });
   }
@@ -141,11 +141,18 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         if (!/^\d+$/.test(request.headers.get("x-upload-offset") ?? "") || !Number.isSafeInteger(options.offset) || !/^[a-f0-9]{64}$/.test(options.digest)) bad(400, "Invalid upload offset or digest.");
         // Only relay APK chunks count against the daily limit. Refuse before reading, so Vercel takes no more bytes.
         const allowance = await relay?.allowance(identity.id);
+        // A refused chunk ends the install: an operation left in "uploading" would hold one of the two install slots.
+        const refuse = async (allowed: RelayAllowance) => {
+          try { await runner(identity.id, id, `/app-installs/${resource![1]}/cancel`, { method: "POST", signal: request.signal }); } catch {}
+          if (sharedAdmission && admissionKey) { try { await sharedAdmission.release(identity.id, id, admissionKey); } catch {} }
+          else admission.delete(admissionId);
+          return quotaReply(identity.id, id, allowed, Boolean(direct && stored.codespace_name), false);
+        };
         const declared = Number(request.headers.get("content-length")) || 1;
-        if (allowance && allowance.left < declared) return await quotaReply(identity.id, id, allowance, Boolean(direct && stored.codespace_name), false);
+        if (allowance && allowance.left < declared) return await refuse(allowance);
         options.bytes = await readBounded(request, APK_CHUNK_BYTES);
         if (!options.bytes.length) bad(400, "Empty upload chunk.");
-        if (allowance && allowance.left < options.bytes.length) return await quotaReply(identity.id, id, allowance, Boolean(direct && stored.codespace_name), false);
+        if (allowance && allowance.left < options.bytes.length) return await refuse(allowance);
       } else if (request.method === "POST" && route === "file-fetches") {
         if (!request.headers.get("content-type")?.startsWith("application/json")) bad(415, "Expected JSON.");
         let input;
@@ -240,7 +247,8 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
       const creating = route === "app-installs" && request.method === "POST" && options.json?.source === "upload";
       const totalBytes = creating ? Number(options.json!.totalBytes) : 0;
       const createAllowance = creating && relay ? await relay.allowance(identity.id) : undefined;
-      const agentDirect = identity.authKind === "agent" && !request.headers.get("origin") && (new URL(request.url).searchParams.get("direct") === "1"
+      const askedDirect = new URL(request.url).searchParams.get("direct") === "1";
+      const agentDirect = identity.authKind === "agent" && !request.headers.get("origin") && (askedDirect
         || totalBytes > DIRECT_DEFAULT_BYTES || (createAllowance !== undefined && totalBytes > createAllowance.left));
       const origin = request.headers.get("origin") && !crossOrigin(request, identity.authKind) ? request.headers.get("origin")
         : request.method === "GET" && request.headers.get("sec-fetch-site") === "same-origin" ? new URL(request.url).origin
@@ -254,7 +262,9 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
       if (response.ok && route === "app-installs" && request.method === "POST" && "id" in payload) {
         const cached = "cached" in payload && payload.cached === true;
         // Over the limit with no direct ticket: cancel now, so the client sends no chunk that the relay would refuse.
-        if (createAllowance && !ticket && !cached && totalBytes > createAllowance.left) {
+        // An agent that did not ask for ?direct=1 may ignore the ticket and fill the relay, so it is refused too.
+        const mayIgnoreTicket = identity.authKind === "agent" && !askedDirect;
+        if (createAllowance && (!ticket || mayIgnoreTicket) && !cached && totalBytes > createAllowance.left) {
           try { await runner(identity.id, id, `/app-installs/${String(payload.id)}/cancel`, { method: "POST", signal: request.signal }); } catch {}
           await release();
           return await quotaReply(identity.id, id, createAllowance, Boolean(direct && stored.codespace_name));

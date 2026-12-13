@@ -66,7 +66,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   const [operation, setOperation] = useState<AppInstall | null>(null);
   const [error, setError] = useState("");
   /** The APK name when the daily relay limit refused it: shows the box with the agent prompt. */
-  const [quota, setQuota] = useState<{ file: string; limitMb: number | null } | null>(null);
+  const [quota, setQuota] = useState<{ file: string; limitMb: number | null; needsUpdate: boolean } | null>(null);
   const [inventoryError, setInventoryError] = useState("");
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState("");
@@ -92,9 +92,10 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     if (!response.ok) {
       // limit_bytes comes with relay_quota_exceeded, so the limit box shows the server's real limit.
       const result = await readPhoneResponse(response, value => ({ ...parsePhoneError(value),
-        limitBytes: Number((value as { limit_bytes?: unknown }).limit_bytes) || undefined }));
+        limitBytes: Number((value as { limit_bytes?: unknown }).limit_bytes) || undefined,
+        fixPath: String((value as { fix?: { path?: unknown } }).fix?.path ?? "") }));
       if (result.error === "runner_update_required") setNeedsUpdate(true);
-      throw Object.assign(new Error(result.message), { code: result.error, limitBytes: result.limitBytes });
+      throw Object.assign(new Error(result.message), { code: result.error, limitBytes: result.limitBytes, fixPath: result.fixPath });
     }
     return readPhoneResponse(response, parse);
   }, [base]);
@@ -282,8 +283,11 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     } catch (cause) {
       if (alive.current && !abort.signal.aborted && (cause as { code?: string }).code === "relay_quota_exceeded") {
         // Not a connection fault: no retry button, a way forward instead.
-        const limitBytes = (cause as { limitBytes?: number }).limitBytes;
-        pending.current = null; setQuota({ file: request.file?.name ?? "app.apk", limitMb: limitBytes ? Math.floor(limitBytes / 1048576) : null });
+        const { limitBytes, fixPath } = cause as { limitBytes?: number; fixPath?: string };
+        // An old runner takes no direct chunks, from the browser or the CLI: the fix is the phone update, not an agent.
+        const needsUpdate = Boolean(fixPath?.endsWith("/apps/update"));
+        if (needsUpdate) setNeedsUpdate(true);
+        pending.current = null; setQuota({ file: request.file?.name ?? "app.apk", limitMb: limitBytes ? Math.floor(limitBytes / 1048576) : null, needsUpdate });
       } else if (alive.current && !abort.signal.aborted) setError(cause instanceof Error ? cause.message : "Connection unavailable. Refresh status.");
     } finally {
       transferRunning.current = false;
@@ -357,10 +361,13 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     <Button type="button" tiny disabled={updating || !ready} onClick={() => { void updateRunner(); }}>{updating ? "Checking update…" : "Check update"}</Button>
   </div>;
   // The agent's CLI sends chunks straight to the phone, so the relay limit never applies to it.
-  const quotaPrompt = quota && `Install ${quota.file} on my Emuly phone ${id}. Run: emuly install ${id} <path to ${quota.file}>. `
+  const quotaPrompt = quota && !quota.needsUpdate && `Install ${quota.file} on my Emuly phone ${id}. Run: emuly install ${id} <path to ${quota.file}>. `
     + "It sends the APK straight to the phone, so the daily Emuly upload limit does not apply. If the emuly CLI is missing, set it up first with the emuly-playbook skill.";
-  const quotaBox = quotaPrompt && <div className={s.alert} role="alert">
-    <p>You reached today&apos;s {quota.limitMb ? `${quota.limitMb} MB ` : ""}limit for APK uploads through Emuly, and this network blocks the direct upload to the phone.
+  const quotaLimit = quota?.limitMb ? `${quota.limitMb} MB ` : "";
+  const quotaBox = quota?.needsUpdate ? <div className={s.alert} role="alert">
+    <p>You reached today&apos;s {quotaLimit}limit for APK uploads through Emuly. Update this phone, then install again: the APK then goes straight to the phone, with no limit. Other phone actions still work.</p>
+  </div> : quotaPrompt && <div className={s.alert} role="alert">
+    <p>You reached today&apos;s {quotaLimit}limit for APK uploads through Emuly, and this network blocks the direct upload to the phone.
       Ask your coding agent to install it instead: it sends the APK straight to the phone, with no limit. Other phone actions still work.</p>
     <CopyButton text={quotaPrompt} label="Copy prompt" toast="Prompt copied. Paste it into your coding agent" />
   </div>;
