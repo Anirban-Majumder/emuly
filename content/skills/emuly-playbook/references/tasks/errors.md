@@ -317,6 +317,13 @@ The APK does not support this phone's processor. Use a universal APK.
 ## unsupported_sdk
 The APK needs another Android version. Use an APK for this phone's Android version.
 
+## relay_quota_exceeded
+The account sent its daily limit of APK bytes (500 MB) through the Emuly relay. Only the relay path for APKs
+stops: adb, screenshots and every other route still work. Do not retry the relay. Follow `fix`: create the
+upload with `POST /v1/phones/<id>/app-installs?direct=1` and PUT the chunks to the direct url, or run
+`emuly install`. Other ways with no limit: `emuly dev` with local adb install, or `{"source":"url"}`.
+`resets_at` gives the reset time (00:00 UTC).
+
 ## upload_failed
 The direct upload failed on the phone. Retry the chunk once, or use the CLI.
 

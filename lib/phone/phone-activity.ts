@@ -36,3 +36,11 @@ export async function recordPhoneAgentAction({ userId, phoneId, agentKeyId, labe
   await asyncDb().execute({ sql: "INSERT INTO events (user_id, phone_id, ts, kind, message, meta) VALUES (?, ?, ?, 'agent', ?, ?)",
     args: [userId, phoneId, new Date(at).toISOString(), redact(`${label} [agent key ${agentKeyId}]`), meta] });
 }
+
+/** An APK install start or a relay limit hit, for any caller (browser or agent). Kind "action", like start and stop. */
+export async function recordPhoneInstall({ userId, phoneId, message, meta, at = Date.now() }: {
+  userId: number; phoneId: string; message: string; meta: Record<string, unknown>; at?: number;
+}) {
+  await asyncDb().execute({ sql: "INSERT INTO events (user_id, phone_id, ts, kind, message, meta) VALUES (?, ?, ?, 'action', ?, ?)",
+    args: [userId, phoneId, new Date(at).toISOString(), redact(message), JSON.stringify(meta)] });
+}

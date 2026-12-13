@@ -997,6 +997,7 @@ async function installByChunks(id, path, bytes, allowDowngrade) {
   // The phone already has this APK: send no chunks (see phone/runner/apps.mjs, reuse of the last installed APK).
   // Chunks go straight to the phone with the direct ticket (no relay). When that fails once, the rest go through Emuly.
   let direct = operation.direct;
+  let refreshed = false;
   const send = async () => {
     for (let offset = 0; offset < bytes.length; offset += APP_CHUNK) {
       const chunk = bytes.subarray(offset, offset + APP_CHUNK);
@@ -1010,8 +1011,12 @@ async function installByChunks(id, path, bytes, allowDowngrade) {
         } catch (error) {
           console.error(`emuly install: the phone's direct URL failed (${error.message}). Sending the rest through Emuly.`);
         }
-        direct = undefined;
+        // One fresh ticket before the relay: the relay has a daily limit, the direct path has none.
+        direct = refreshed ? undefined : (await emulyFetch(`${base}/${operation.id}?direct=1`, { method: "GET" }).catch(() => ({}))).direct;
+        refreshed = true;
+        if (direct) { offset -= APP_CHUNK; continue; }
       }
+      // Over the daily relay limit this throws 429 relay_quota_exceeded; its message names the ways forward.
       await emulyFetch(`${base}/${operation.id}/content`, { method: "PUT", body: chunk, headers });
       console.error(`emuly install: sent ${Math.min(offset + APP_CHUNK, bytes.length)} of ${bytes.length} bytes`);
     }

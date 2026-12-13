@@ -92,7 +92,12 @@ cannot reach `app.github.dev`. Every operation needs a fresh UUID in `key`.
 If the answer has `direct: {url, ticket, exp}`, send each chunk to
 `PUT <direct.url>/app-installs/<operation-id>/content` with `Authorization: Emuly-Chunk <direct.ticket>`
 and the same chunk headers as below. Send no `Origin` header. The ticket is valid for 10 min.
-If a direct chunk fails, send that chunk and the rest to the Emuly URL below. Then call `complete` on Emuly.
+An upload over 16 MiB, or over the relay bytes left today, gets `direct` even without `?direct=1`.
+If a direct chunk fails, ask for a fresh ticket once with `GET /v1/phones/<id>/app-installs/<operation-id>?direct=1`.
+If that fails too, send that chunk and the rest to the Emuly URL below. Then call `complete` on Emuly.
+**Daily relay limit:** each account may send 500 MB of APK chunks a day through the Emuly URL (the relay).
+Direct chunks, URL installs and `emuly dev` do not count. Over the limit, the relay answers
+`429 relay_quota_exceeded` with a `fix`; a create that cannot get a direct ticket is cancelled with the same answer.
 
 - **Direct HTTPS URL:** body `{"source":"url","key":"<uuid>","url":"https://..."}`. Then poll
   `GET /v1/phones/<id>/app-installs/<operation-id>`.

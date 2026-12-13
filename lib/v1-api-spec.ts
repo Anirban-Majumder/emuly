@@ -209,7 +209,7 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
     example: { source: "url", key: "6f1c2d1e-8a7b-4c4d-9e2f-0a1b2c3d4e5f", url: "https://example.com/app.apk" }, docs: APPS },
   { method: "GET", path: "/v1/phones/{id}/app-installs/{operationId}", auth: "key", summary: "One install job. Poll until stage is done, failed or cancelled.",
     query: [{ name: "direct", type: "string", values: ["1"], note: "Also return a direct upload ticket." }], docs: APPS },
-  { method: "PUT", path: "/v1/phones/{id}/app-installs/{operationId}/content", auth: "key", summary: "Upload one chunk (4 MiB) of the APK.", consumes: "application/octet-stream", docs: APPS },
+  { method: "PUT", path: "/v1/phones/{id}/app-installs/{operationId}/content", auth: "key", summary: "Upload one chunk (4 MiB) of the APK through the Emuly relay. 500 MB a day per account; over it, 429 relay_quota_exceeded names the direct upload.", consumes: "application/octet-stream", docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/app-installs/{operationId}/complete", auth: "key", summary: "Finish an upload and start the install.", docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/app-installs/{operationId}/cancel", auth: "key", summary: "Cancel an install job.", docs: APPS },
 

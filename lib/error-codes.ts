@@ -13,7 +13,7 @@ export const ERROR_CODES = [
   "invalid_type", "invalid_url", "isolation_unavailable", "key_conflict", "launch_failed", "limit_reached", "link_failed", "method_not_allowed",
   "no_launcher", "no_recording", "not_available", "not_found", "not_installed", "not_recording", "offset_conflict",
   "operation_active", "output_too_large", "phone_check_failed", "phone_conflict", "phone_not_ready", "private_url",
-  "push_failed", "pushing", "rate_limited", "recording_busy", "recording_failed", "redirect_limit", "request_failed",
+  "push_failed", "pushing", "rate_limited", "recording_busy", "recording_failed", "redirect_limit", "relay_quota_exceeded", "request_failed",
   "runner_update_required", "signature_mismatch", "slow_down", "split_apk", "staging_full", "storage_full", "talkback_failed", "talkback_off", "timeout",
   "too_large", "too_many_notes", "tools_unavailable", "transfer_timeout", "ui_failed", "ui_unavailable", "unauthorized",
   "unavailable", "uncertain_outcome", "unsupported_abi", "unsupported_sdk", "upload_failed", "upload_too_large",

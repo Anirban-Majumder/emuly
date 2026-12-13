@@ -40,7 +40,8 @@ export const HINTS = {
     + "GET /v1/phones/<id>/apps lists the packages.",
   use_app_installs: "For an APK: emuly install <phone> app.apk sends it straight to the phone. In a build-and-install loop, "
     + "run emuly dev <phone> once, then use local adb install (add --incremental on Android 11+): no upload through Emuly. "
-    + "A public URL: POST /v1/phones/<id>/app-installs with source url. emuly-playbook references/tasks/apps.md.",
+    + "A public URL: POST /v1/phones/<id>/app-installs with source url. Chunks through Emuly have a 500 MB daily limit; "
+    + "direct chunks (?direct=1) and URL installs have none. emuly-playbook references/tasks/apps.md.",
   use_dev_loop: "You upload whole APKs again and again. Run emuly dev <phone> once, "
     + "then use local adb install (add --incremental on Android 11+): Gradle and Android Studio install from your machine, and the app opens before the last bytes arrive. "
     + "Or use emuly install <phone> app.apk. emuly-playbook references/tasks/apps.md.",

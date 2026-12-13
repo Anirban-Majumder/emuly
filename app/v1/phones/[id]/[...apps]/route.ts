@@ -7,7 +7,8 @@ import { createPhoneAppsApi } from "../../../../../lib/phone/phone-apps-api";
 import { asyncDb } from "../../../../../lib/data/async-db";
 import { sharedAppAdmission } from "../../../../../lib/phone/app-admission";
 import { withLease } from "../../../../../lib/data/coordination";
-import { recordPhoneAgentAction } from "../../../../../lib/phone/phone-activity";
+import { recordPhoneAgentAction, recordPhoneInstall } from "../../../../../lib/phone/phone-activity";
+import { addRelayBytes, relayAllowance, relayDailyLimit } from "@/lib/phone/relay-quota";
 import { appsRunnerGate } from "@/lib/phone/apps-runner-gate";
 import { withApiUsage } from "@/lib/diagnostics/api-usage-route";
 import { createRunnerCapabilities } from "@/lib/phone/runner-capabilities";
@@ -16,7 +17,12 @@ import { directChunks } from "@/lib/phone/direct-stream";
 const setup = createPhoneSetup({ token: getAccessToken });
 const capabilities = createRunnerCapabilities((userId, id) => runnerRequest(userId, id, "/health"));
 const upgrades = new Map<string, Promise<{ status: string }>>();
-const handle = createPhoneAppsApi({ user: getUser, phone: findPhone, action: recordPhoneAgentAction,
+const handle = createPhoneAppsApi({ user: getUser, phone: findPhone, action: recordPhoneAgentAction, log: recordPhoneInstall,
+  // Fail open: a missing relay_upload_bytes table (migration not run yet) or a database fault must not stop installs.
+  relay: { allowance: userId => relayAllowance(asyncDb(), userId).catch(error => {
+    console.error("[relay-quota] read failed, allowing the upload", error);
+    return { used: 0, limit: relayDailyLimit(), left: relayDailyLimit(), resetsAt: new Date(Date.now() + 86_400_000).toISOString() };
+  }), add: (userId, bytes) => addRelayBytes(asyncDb(), userId, bytes) },
   // Old runners have no CORS on the direct port, so only a runner with `directChunk` gets a ticket.
   direct: async input => (await capabilities.get(input.userId, input.phoneId)).includes("directChunk") ? directChunks(input) : undefined,
   sharedAdmission: {

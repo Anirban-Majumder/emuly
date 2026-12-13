@@ -89,7 +89,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     if (!response.ok) {
       const result = await readPhoneResponse(response, parsePhoneError);
       if (result.error === "runner_update_required") setNeedsUpdate(true);
-      throw new Error(result.message);
+      throw Object.assign(new Error(result.message), { code: result.error });
     }
     return readPhoneResponse(response, parse);
   }, [base]);
@@ -231,6 +231,11 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
           acknowledged = true;
         } catch (cause) {
           signal.throwIfAborted();
+          // The browser reaches the relay only when the direct path failed. A retry would be refused again.
+          if ((cause as { code?: string }).code === "relay_quota_exceeded") {
+            throw new Error("You reached today's limit for APK uploads through Emuly, and this network blocks the direct upload to the phone. "
+              + "Try another network, or install the APK from a URL. Other phone actions still work.");
+          }
           // A missing acknowledgement does not prove the write failed.
           current = await api(`app-installs/${current.id}`, parseAppInstall, { signal });
           if (current.bytesReceived === offset + bytes.byteLength || current.stage !== "uploading") acknowledged = true;

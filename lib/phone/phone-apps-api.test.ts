@@ -220,3 +220,67 @@ test("Apps input errors name the field the agent must fix", async () => {
     assert.equal(answer.field, field);
   }
 });
+
+const OP = "11111111-1111-4111-8111-111111111111";
+const MB = 1024 * 1024;
+function relayApi({ left, ticket = false, authKind = "agent" as "agent" | "session" }: { left: number; ticket?: boolean; authKind?: "agent" | "session" }) {
+  const calls: string[] = []; const added: number[] = []; const logs: string[] = [];
+  const allowance = { used: 500 * MB - left, limit: 500 * MB, left, resetsAt: "2026-12-14T00:00:00.000Z" };
+  const api = createPhoneAppsApi({ user: async () => ({ id: 7, authKind, agentKeyId: 1 }),
+    phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs" }),
+    runner: async (_user, _id, path, options) => {
+      calls.push(`${options.method} ${path}`);
+      return Response.json({ id: OP, source: "upload", filename: "app.apk", stage: "uploading", bytesReceived: 0, totalBytes: 100 * MB, canCancel: true });
+    },
+    direct: async () => ticket ? { url: "https://cs-8000.app.github.dev", ticket: "t", exp: Date.now() + 600_000 } : undefined,
+    relay: { allowance: async () => allowance, add: async (_user, bytes) => { added.push(bytes); } },
+    log: async entry => { logs.push(entry.message); } });
+  return { api, calls, added, logs };
+}
+const create = (totalBytes: number, query = "") => new Request(`https://emuly.test/v1/phones/one/app-installs${query}`, { method: "POST",
+  headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "upload", key: OP, filename: "app.apk", totalBytes }) });
+const chunk = (size: number) => new Request(`https://emuly.test/v1/phones/one/app-installs/${OP}/content`, { method: "PUT",
+  headers: { "content-type": "application/octet-stream", "x-upload-offset": "0", "x-chunk-sha256": "0".repeat(64), "content-length": String(size) }, body: new Uint8Array(size) });
+
+test("relay chunks under the daily limit pass and are counted", async () => {
+  const { api, added } = relayApi({ left: 10 * MB });
+  const response = await api(chunk(MB), "one", ["app-installs", OP, "content"]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(added, [MB]);
+});
+
+test("over the daily limit a relay chunk gets 429 with the direct fix, before the runner sees it", async () => {
+  const { api, calls, added } = relayApi({ left: MB / 2 });
+  const response = await api(chunk(MB), "one", ["app-installs", OP, "content"]);
+  assert.equal(response.status, 429);
+  const body = await response.json();
+  assert.equal(body.error, "relay_quota_exceeded");
+  assert.deepEqual(body.fix, { method: "POST", path: "/v1/phones/one/app-installs?direct=1" });
+  assert.equal(body.resets_at, "2026-12-14T00:00:00.000Z");
+  assert.deepEqual(calls, []); assert.deepEqual(added, []);
+});
+
+test("an agent upload over 16 MiB gets a direct ticket without ?direct=1, and the limit does not apply", async () => {
+  const { api, logs } = relayApi({ left: 0, ticket: true });
+  const response = await api(create(100 * MB), "one", ["app-installs"]);
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).direct.url, "https://cs-8000.app.github.dev");
+  assert.match(logs[0]!, /via direct/);
+});
+
+test("a create larger than the bytes left, with no direct ticket, is cancelled with 429", async () => {
+  const { api, calls, logs } = relayApi({ left: 10 * MB, ticket: false });
+  const response = await api(create(100 * MB), "one", ["app-installs"]);
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "relay_quota_exceeded");
+  assert.deepEqual(calls, ["POST /app-installs", `POST /app-installs/${OP}/cancel`]);
+  assert.match(logs[0]!, /limit reached/);
+});
+
+test("a small agent upload without ?direct=1 stays on the relay while bytes are left", async () => {
+  const { api, logs } = relayApi({ left: 400 * MB, ticket: true });
+  const response = await api(create(5 * MB), "one", ["app-installs"]);
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).direct, undefined);
+  assert.match(logs[0]!, /via relay/);
+});

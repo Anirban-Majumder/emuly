@@ -23,6 +23,17 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-13", version: "2.2",
+    title: "Big APKs go straight to the phone",
+    tags: ["Agents", "CLI"],
+    summary: "Large APK uploads skip the Emuly relay, and the relay has a fair daily limit.",
+    highlights: [
+      ["Straight to the phone", "agent uploads over 16 MB now get a direct upload link without asking for it"],
+      ["Fair daily limit", "500 MB of APK uploads a day through the Emuly relay; direct uploads, URL installs and adb have no limit"],
+      ["Clear next step", "at the limit, the answer names the direct upload and the other ways that still work"],
+    ],
+  },
+  {
     date: "2026-12-08", version: "2.1",
     title: "Google Play phones and a live feed for agents",
     tags: ["Agents", "CLI", "Speed"],

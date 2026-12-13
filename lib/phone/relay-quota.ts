@@ -50,3 +50,29 @@ export async function addRelayBytes(database: Client, userId: number, bytes: num
   ], "write");
   return Number(total!.rows[0]!.bytes);
 }
+
+export type RelayAllowance = Awaited<ReturnType<typeof relayAllowance>>;
+
+/** An agent upload above this size gets a direct ticket even without ?direct=1 (GitHub's port proxy takes 16 MiB at most). */
+export const DIRECT_DEFAULT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Pure: the 429 body when an upload would pass the daily relay limit. It names the ways that cost the relay
+ * nothing, so the agent or the user keeps working: direct chunks, emuly install, emuly dev with local adb, a URL.
+ * Only the relay path for APKs stops. adb, screenshots and every other route keep working.
+ */
+export function relayQuotaBody(phoneId: string, allowance: RelayAllowance, directPossible: boolean) {
+  const mb = (bytes: number) => Math.floor(bytes / (1024 * 1024));
+  const path = `/v1/phones/${phoneId}/app-installs`;
+  return {
+    error: "relay_quota_exceeded",
+    message: `You sent ${mb(allowance.used)} MB of APKs through the Emuly relay today. The limit is ${mb(allowance.limit)} MB a day, `
+      + `and it resets at ${allowance.resetsAt}. Other phone actions still work. `
+      + (directPossible
+        ? `Send the APK straight to the phone: POST ${path}?direct=1, then PUT the chunks to the direct url in the answer, or run emuly install. `
+        : `This phone cannot take direct uploads yet: POST /v1/phones/${phoneId}/apps/update first, then use ${path}?direct=1. `)
+      + `Other ways with no limit: emuly dev with local adb install, or POST ${path} with {"source":"url"} for an APK at an HTTPS URL.`,
+    used_bytes: allowance.used, limit_bytes: allowance.limit, left_bytes: allowance.left, resets_at: allowance.resetsAt,
+    fix: directPossible ? { method: "POST", path: `${path}?direct=1` } : { method: "POST", path: `/v1/phones/${phoneId}/apps/update` },
+  };
+}

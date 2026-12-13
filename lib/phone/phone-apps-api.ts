@@ -7,6 +7,7 @@ import { APK_CHUNK_BYTES, APK_MAX_BYTES, installFinished } from "./phone-apps-co
 import type { AppsPath, AppsRequest } from "./phone-link.ts";
 import type { sharedAppAdmission } from "./app-admission.ts";
 import { readAgentNote } from "./agent-note.ts";
+import { DIRECT_DEFAULT_BYTES, relayQuotaBody, type RelayAllowance } from "./relay-quota.ts";
 import { PhoneResponseError, parseAppsResponse, parseFileFetch, parseFileFetches, parsePhoneError, parseRunnerUpdate, readPhoneResponse } from "./phone-response.ts";
 
 type Phone = { state: string; android_state: string; codespace_name?: string | null };
@@ -64,8 +65,13 @@ function fileFetchInput(input: unknown): Record<string, unknown> & { host: strin
     ...(value.overwrite !== undefined ? { overwrite: value.overwrite } : {}), host: url.hostname };
 }
 
+/** The daily relay limit (lib/phone/relay-quota.ts). Without it, the relay has no byte limit (tests, self-host). */
+export type RelayQuota = { allowance: (userId: number) => Promise<RelayAllowance>; add: (userId: number, bytes: number) => Promise<unknown> };
+/** One row in the phone's activity log for an install start or a relay limit hit. */
+export type InstallLog = (entry: { userId: number; phoneId: string; message: string; meta: Record<string, unknown> }) => Promise<void>;
+
 /** One authorization boundary for inventory, operations, binary upload and launch. */
-export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmission, action, direct }: {
+export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmission, action, direct, relay, log }: {
   user: () => Promise<{ id: number; authKind?: "session" | "agent"; agentKeyId?: number } | null>;
   /** An activity row for an agent's file fetch, with its X-Emuly-Note. Agent keys only. */
   action?: (call: { userId: number; phoneId: string; agentKeyId: number; label: string; command: string; note: string | null }) => void | Promise<void>;
@@ -78,7 +84,19 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
    * Asked only for a signed-in browser (session and Origin) and an upload still in the "uploading" stage.
    */
   direct?: (input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string }) => Promise<DirectChunkTicket | undefined>;
+  relay?: RelayQuota;
+  log?: InstallLog;
 }) {
+  /** A log write must never fail the request it describes. */
+  const safeLog: InstallLog = async entry => { try { await log?.(entry); } catch (error) { console.error("[install-log] write failed", error); } };
+  /** The 429 for the relay limit. A refused create is logged, so abuse shows in one query. */
+  async function quotaReply(userId: number, phoneId: string, allowance: RelayAllowance, directPossible: boolean, logEvent = true) {
+    console.log(`[relay-quota] limit user=${userId} phone=${phoneId} used=${allowance.used} limit=${allowance.limit}`);
+    // A refused chunk is retried by clients; only the refused create goes to the activity log.
+    if (logEvent) await safeLog({ userId, phoneId, message: "Relay upload limit reached: APK uploads now go straight to the phone",
+      meta: { used_bytes: allowance.used, limit_bytes: allowance.limit } });
+    return Response.json(relayQuotaBody(phoneId, allowance, directPossible), { status: 429, headers: { ...headers, "Retry-After": String(Math.max(60, Math.ceil((Date.parse(allowance.resetsAt) - Date.now()) / 1000))) } });
+  }
   return async (request: Request, id: string, parts: string[]) => {
     let transfer = false;
     let fetchHost = "";
@@ -121,8 +139,13 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         options.offset = Number(request.headers.get("x-upload-offset"));
         options.digest = request.headers.get("x-chunk-sha256") ?? "";
         if (!/^\d+$/.test(request.headers.get("x-upload-offset") ?? "") || !Number.isSafeInteger(options.offset) || !/^[a-f0-9]{64}$/.test(options.digest)) bad(400, "Invalid upload offset or digest.");
+        // Only relay APK chunks count against the daily limit. Refuse before reading, so Vercel takes no more bytes.
+        const allowance = await relay?.allowance(identity.id);
+        const declared = Number(request.headers.get("content-length")) || 1;
+        if (allowance && allowance.left < declared) return await quotaReply(identity.id, id, allowance, Boolean(direct && stored.codespace_name), false);
         options.bytes = await readBounded(request, APK_CHUNK_BYTES);
         if (!options.bytes.length) bad(400, "Empty upload chunk.");
+        if (allowance && allowance.left < options.bytes.length) return await quotaReply(identity.id, id, allowance, Boolean(direct && stored.codespace_name), false);
       } else if (request.method === "POST" && route === "file-fetches") {
         if (!request.headers.get("content-type")?.startsWith("application/json")) bad(415, "Expected JSON.");
         let input;
@@ -174,6 +197,10 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         }
       }
       const response = await runner(identity.id, id, `/${route}` as AppsPath, options);
+      if (request.method === "PUT" && response.ok && options.bytes && relay) {
+        // The counter must not fail an upload the phone already took. A lost count only lets a few MB more through.
+        try { await relay.add(identity.id, options.bytes.length); } catch (error) { console.error(`[relay-quota] add failed user=${identity.id}`, error); }
+      }
       if (route.startsWith("file-fetches")) {
         const fetched = response.ok
           ? await readPhoneResponse(response, value => route === "file-fetches" && request.method === "GET" ? parseFileFetches(value) : parseFileFetch(value))
@@ -208,7 +235,13 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
       // An agent key (the CLI) asks with ?direct=1 and sends no Origin: its ticket is bound to the empty origin, which
       // the runner matches only for a request with no Origin header, so no web page can use it. GitHub's proxy refuses
       // a body over 16 MiB, so large APKs go to the phone in 4 MiB direct chunks and skip the relay.
-      const agentDirect = identity.authKind === "agent" && !request.headers.get("origin") && new URL(request.url).searchParams.get("direct") === "1";
+      // A big upload, or one larger than the relay bytes left today, gets the ticket without ?direct=1 too: raw API agents
+      // that never heard of the flag then skip the relay. The extra `direct` field is harmless to a client that ignores it.
+      const creating = route === "app-installs" && request.method === "POST" && options.json?.source === "upload";
+      const totalBytes = creating ? Number(options.json!.totalBytes) : 0;
+      const createAllowance = creating && relay ? await relay.allowance(identity.id) : undefined;
+      const agentDirect = identity.authKind === "agent" && !request.headers.get("origin") && (new URL(request.url).searchParams.get("direct") === "1"
+        || totalBytes > DIRECT_DEFAULT_BYTES || (createAllowance !== undefined && totalBytes > createAllowance.left));
       const origin = request.headers.get("origin") && !crossOrigin(request, identity.authKind) ? request.headers.get("origin")
         : request.method === "GET" && request.headers.get("sec-fetch-site") === "same-origin" ? new URL(request.url).origin
         : agentDirect ? "" : null;
@@ -217,6 +250,19 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         && "stage" in payload && payload.stage === "uploading" && "source" in payload && payload.source === "upload" && "id" in payload) {
         try { ticket = await direct({ userId: identity.id, phoneId: id, codespaceName: stored.codespace_name, operationId: String(payload.id), origin }); }
         catch { ticket = undefined; }
+      }
+      if (response.ok && route === "app-installs" && request.method === "POST" && "id" in payload) {
+        const cached = "cached" in payload && payload.cached === true;
+        // Over the limit with no direct ticket: cancel now, so the client sends no chunk that the relay would refuse.
+        if (createAllowance && !ticket && !cached && totalBytes > createAllowance.left) {
+          try { await runner(identity.id, id, `/app-installs/${String(payload.id)}/cancel`, { method: "POST", signal: request.signal }); } catch {}
+          await release();
+          return await quotaReply(identity.id, id, createAllowance, Boolean(direct && stored.codespace_name));
+        }
+        const path = options.json?.source === "url" ? "url" : cached ? "cached" : ticket ? "direct" : "relay";
+        const name = options.json?.source === "url" ? new URL(String(options.json.url)).hostname : String(options.json?.filename ?? "");
+        await safeLog({ userId: identity.id, phoneId: id, message: `APK install started: ${name}${totalBytes ? ` (${Math.ceil(totalBytes / 1048576)} MB)` : ""} via ${path}`,
+          meta: { operation_id: String(payload.id), source: options.json?.source, path, total_bytes: totalBytes || null } });
       }
       return Response.json(ticket ? { ...payload, direct: ticket } : payload,
         { status: response.ok && route === "app-installs" && request.method === "POST" ? 202 : response.status, headers });
