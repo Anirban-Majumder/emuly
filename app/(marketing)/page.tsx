@@ -7,6 +7,7 @@ import { NavAuth } from "@/components/marketing/nav-auth";
 import { KeyboardTools } from "@/components/shell/keyboard-tools";
 import { SkillInstall } from "@/components/marketing/skill-install";
 import { HeroPhone } from "@/components/marketing/hero-phone";
+import { HnBanner } from "@/components/marketing/hn-banner";
 import { AGENT_PROMPT } from "../../lib/agent-prompt-text";
 import { SELF_HOST } from "../../lib/selfhost";
 import { env } from "../../lib/env";
@@ -59,7 +60,7 @@ const faqItem = (f: (typeof FAQS)[number]) => <details key={f.q} id={faqId(f.q)}
 export default function LandingPage() {
   // Only self-host reads the base URL; with the flag off the page stays byte-for-byte as before.
   const base = SELF_HOST ? env.baseUrl : undefined;
-  return <div className={s.root}>
+  return <><HnBanner /><div className={s.root}>
     <KeyboardTools />
     <nav className={s.nav} aria-label="Main"><Brand /><div><ThemeToggle /><NavAuth selfHost={SELF_HOST} /></div></nav>
     <main id="main-content" tabIndex={-1} className={s.wrap}>
@@ -96,6 +97,6 @@ export default function LandingPage() {
     </main>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd(env.baseUrl)).replace(/</g, "\\u003c") }} />
     <footer className={s.footer}><span>Emuly — your codespace, your phone.</span>{/* Footer links: Changelog, FAQ, Privacy and Contact only. Do not add a Self-host link here; the owner removed it on purpose. */}<nav aria-label="Footer"><Link href="/changelog">Changelog</Link><Link href="/faq">FAQ</Link><Link href="/privacy">Privacy</Link><a href="mailto:hi@codewarnab.in">Contact</a></nav></footer>
-  </div>;
+  </div></>;
 }
 
