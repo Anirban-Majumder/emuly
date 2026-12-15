@@ -102,6 +102,16 @@ striped columns at the right edge of the wallpaper.
 | `X86CODE_METAL=refuse` (metalhostd holds the Metal names) | stuck |
 | darlingserver `3b4de98` (pre2's pin) plus upstream fixes 757f254, 49d3107, 48e647f, d4f4c8b (lost reply after a signal) | 0 of 5 boots passed; no better than the stock binary |
 
+**simbox / x86sim 0.15.2 with iOS 27.2 has the same failure (15 Dec)**
+
+Same codespace, `phone/scripts/ios-simbox/`. With the sysctl fix iOS 27.2 does reach the home screen (the 11 Dec
+attempt on 0.12.8 never did): first boot about 7 min, warm boot 106 s, scroll 2 to 6 fps, 3.4 to 7.4 GB RAM.
+After about 5 min of app launches, scrolls and Home, no more frames came, the status bar clock stopped, the load
+was 0.6, and `x86sim check` said "SpringBoard slow to answer now (busy: the main thread did not answer in time)".
+So the stuck main thread is not special to pre2 or to iOS 26.5. What both runs share: this codespace (Linux
+6.8.0-1070-azure, a Hyper-V guest, a privileged container with no systemd) and Darling. x86sim warns that Linux
+6.8 has no `PROCMAP_QUERY`; a kernel of 6.11 or newer was not tried, because a codespace cannot change its kernel.
+
 **Next**
 
 1. Find the lost reply in darlingserver for one stuck call (trace the reply port, as in
