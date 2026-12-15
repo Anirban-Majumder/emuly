@@ -1,6 +1,10 @@
 # iOS phones on x86 codespaces: speed plan
 
-Status: research only (11 Dec 2026). Nothing is built or measured yet. All gains are estimates.
+Status (15 Dec 2026): steps 1, 2 and 4 are done and measured: iOS 26.5 x86_64 boots in about 50 s, touch works,
+scroll is 25 to 32 fps at 2x with Metal on lavapipe (not the software renderer, which was slower). The phone is
+not reliable yet: the screen stops changing after a few minutes. Numbers and the open problem:
+[ios-evidence/x86-ios26-native/README.md](ios-evidence/x86-ios26-native/README.md). The text below is the
+plan of 11 Dec; its gains were estimates.
 
 ## What we measured (x86sim 0.12.8, iOS 27.2, 4-core codespace, no GPU)
 

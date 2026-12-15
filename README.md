@@ -80,6 +80,14 @@ https://github.com/user-attachments/assets/3ee5d8e0-ec70-4fea-97b8-0dc5e8ae3a7f
 
 Emuly never bills you and never resells GitHub access. Use one GitHub account per person.
 
+## iOS (experiment)
+
+Emuly phones are Android. An iOS phone in a codespace is an experiment and is not in the app or the API yet.
+iOS 26.5 runs in a 4-core codespace with no GPU: it boots to the home screen in about 50 s, touch works, and
+scrolling reaches 25 to 32 frames per second. It is not reliable yet: after a few minutes of use the screen can
+stop changing. Scripts: [`phone/scripts/ios-x86/`](phone/scripts/ios-x86/README.md). Findings:
+[docs/ios-evidence/x86-ios26-native/](docs/ios-evidence/x86-ios26-native/README.md).
+
 ## Self-host
 
 One Docker container runs the whole app on your machine, with your own GitHub account.
