@@ -5,7 +5,8 @@ no GPU, on [x86sim](https://github.com/x86sim/x86sim) release `v0.1.0-pre2` (Dar
 the Emuly app or API. Findings and logs: [docs/ios-evidence/x86-ios26-native/](../../../docs/ios-evidence/x86-ios26-native/README.md).
 
 **Status (15 Dec 2026): not reliable.** A phone boots, draws and takes touches, but after a few minutes of use
-the screen stops changing. The cause is open (see the findings page).
+the screen stops changing: SpringBoard stops answering after about 5 min. The codespace's old kernel (Linux 6.8)
+may be the cause. This needs a test on an x86 machine with a current kernel (see the findings page).
 
 ## Use
 

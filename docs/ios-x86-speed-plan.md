@@ -56,7 +56,7 @@ Darling runs x86_64 Mach-O code natively. x86sim sends code to its translator on
 - Steps 1 and 2 take weeks, not days.
 - Native feel (16 ms at 60 fps) is not possible on 4 CPU cores with no GPU.
 - iOS 26 is the last version with x86_64 code. On x86 we stay on iOS 26.
-- x86sim is GPL-3.0: a fork stays open source. simbox is non-commercial: do not use its code.
+- x86sim is GPL-3.0: a fork stays open source.
 
 ## Sources
 

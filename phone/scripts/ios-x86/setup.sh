@@ -47,9 +47,7 @@ if [ ! -e /tmp/old/.payload-done ]; then
   # pre2's fetcher takes only iOS 27 arm64. Take 26.x and the asset that holds x86_64.
   sed -i 's/startswith("27")/startswith("26")/; s/if a.get("Build") == build:/if a.get("Build") == build and "x86_64" in a.get("Architectures", []):/; s/-{build}-arm64/-{build}-universal/g' rt/a/b/c/runtime-fetch.py
   python3 -I "$HERE/patch-mksimdevice.py" rt/cli/libexec/mksimdevice.py
-  # Touch: pre2's SimulatorHID gives its touchscreen a displayUUID (needed by iOS 27) and marks it built-in. iOS 26.5's
-  # backboardd drops every digitizer event from such a service ("ignoring digitizer event ... from unsupported
-  # service"). Rename the key in the binary so backboardd sees no displayUUID.
+  # Touch: iOS 26.5's backboardd drops events from a touchscreen that has a displayUUID. Rename the key.
   python3 -I - rt/host/simhid/SimulatorHID.framework/SimulatorHID <<'EOF'
 import sys
 p = sys.argv[1]; d = bytearray(open(p, "rb").read())

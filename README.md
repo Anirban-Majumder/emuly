@@ -83,13 +83,10 @@ Emuly never bills you and never resells GitHub access. Use one GitHub account pe
 ## iOS (experiment)
 
 Emuly phones are Android. An iOS phone in a codespace is an experiment and is not in the app or the API yet.
-Two setups run in a 4-core codespace with no GPU, and neither is reliable yet: after a few minutes of use the
-phone stops answering.
-
-| Setup | Boot to home | Scroll | Scripts |
-|---|---|---|---|
-| iOS 27.2 with [simbox](https://github.com/anshpay/simbox) (arm64 code, translated) | 106 s | 2 to 6 fps | [`phone/scripts/ios-simbox/`](phone/scripts/ios-simbox/README.md) |
-| iOS 26.5 native x86_64 (x86sim v0.1.0-pre2) | 48 to 71 s | 25 to 32 fps | [`phone/scripts/ios-x86/`](phone/scripts/ios-x86/README.md) |
+iOS 26.5 (native x86_64, x86sim v0.1.0-pre2) runs in a 4-core codespace with no GPU: it boots to the home screen
+in 48 to 71 s and scrolls at 25 to 32 fps. It is not reliable yet: SpringBoard stops answering after about 5 min.
+The codespace's old kernel (Linux 6.8) may be the cause; this needs a test on an x86 machine with a current kernel.
+Scripts: [`phone/scripts/ios-x86/`](phone/scripts/ios-x86/README.md).
 
 Findings: [docs/ios-evidence/x86-ios26-native/](docs/ios-evidence/x86-ios26-native/README.md).
 
