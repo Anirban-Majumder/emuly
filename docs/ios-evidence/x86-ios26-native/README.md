@@ -52,6 +52,8 @@ Note: `X86CODE_METAL=0` is the documented software-render switch. `X86CODE_METAL
 
 ## Update, 15 Dec 2026: touch works, 25 to 32 fps, still not reliable
 
+Update, 16 Dec 2026: the stop after a few minutes is found and fixed, see "Found, 16 Dec 2026" below.
+
 New codespace (4 cores, 16 GB, kernel 6.8.0-1070-azure), set up with `phone/scripts/ios-x86/setup.sh`.
 
 **Fixed**
@@ -79,7 +81,7 @@ New codespace (4 cores, 16 GB, kernel 6.8.0-1070-azure), set up with `phone/scri
 Boot to home 48 to 71 s warm. First frame 95 to 320 ms after a swipe. About 3.9 GB RAM. The 2x size shows a few
 striped columns at the right edge of the wallpaper.
 
-**Still open: the screen stops changing**
+**The screen stops changing (as understood on 15 Dec; the cause is in the next section)**
 
 - "1 frame every 25 s" is not constant. With the software renderer, 2 boots of 5 were fine (4,900 frames during
   the first boot) and 3 drew 19 to 28 frames and then nothing. With Metal, drawing goes on longer, but app
@@ -102,22 +104,69 @@ striped columns at the right edge of the wallpaper.
 | `X86CODE_METAL=refuse` (metalhostd holds the Metal names) | stuck |
 | darlingserver `3b4de98` (pre2's pin) plus upstream fixes 757f254, 49d3107, 48e647f, d4f4c8b (lost reply after a signal) | 0 of 5 boots passed; no better than the stock binary |
 
-**Possible cause: the old kernel (not tested)**
+**Found, 16 Dec 2026: not the kernel. A deadlock in Darling's `mldr` when launchd spawns a process**
 
-SpringBoard stops answering after about 5 min. x86sim 0.15.2 with iOS 27.2 stopped the same way in this
-codespace, so the failure is not special to pre2 or to iOS 26.5. What the runs share: this codespace (Linux
-6.8.0-1070-azure, a Hyper-V guest, a privileged container with no systemd) and Darling. x86sim warns that Linux
-6.8 has no `PROCMAP_QUERY` and recommends 6.11 or newer. A codespace cannot change its kernel, so this needs a
-test on an x86 machine with a current kernel.
+Test on a newer kernel: a KVM VM inside the codespace (Ubuntu 26.04, Linux 7.0.0-48, 4 vCPU, 10 GB), same scripts.
+The phone stopped there too: 4 of 5 boots, 133 to 694 s after the home screen. Turning x86sim's jetsam stand-in off
+(`X86SIM_JETSAM=0`) did not help: 2 of 2 stopped.
+
+Cause, seen with gdb and `/proc` in every stuck boot:
+
+- `launchd.log` ends with `com.apple.cloudd ... service state: spawning` and `launching: ipc (mach)`.
+- launchd_sim has a forked child that never reaches exec. The child waits on a mutex in
+  `socket_bitmap_put` (`src/startup/mldr/mldr.c:843`). No thread owns that mutex.
+- launchd_sim waits in `posix_spawnp` for that child, on its serial queue. So every later launchd request gets no
+  reply. SpringBoard, runningboardd and others then block in `xpc_pipe_routine` at their next lookup.
+- Why: Darling forks with the raw syscall (`sys_fork` in libsystem_kernel), so no fork handler runs. Each thread
+  takes mldr's `socket_bitmap` mutex when it starts and exits. If one holds it at the fork, the child inherits it
+  locked, and the child needs it to close the parent's RPC sockets.
+- Why so often: `cloudd` crashes at every start (see below) and launchd spawns it again, 17 times in 15 min.
+  Each spawn is a chance to hit the race. Jetsam never killed cloudd.
+- The "failed lookup" lines for missing daemons are in good boots too. They are not the cause.
+
+Fix: `phone/scripts/ios-x86/mldr-fork-safe-bitmap.patch`, built and installed by `setup.sh`
+(`build-mldr.sh`; the shipped binary is kept as `mldr.orig`). The child makes the mutex a fresh one before it
+uses the bitmap, and the bitmap is allocated once so the child never calls malloc there. x86sim fixed the same bug
+later in x86sim/darling `be070f543` (13 Nov 2026); that commit also changes libsystem_kernel, ours needs only mldr.
+
+Soaks with the patched mldr: jetsam on, one action every 25 s (open Settings, swipe, swipe, Home), 15 min each.
+
+| Where | Boots | Stopped | cloudd respawns per boot | Home screen after |
+|---|---|---|---|---|
+| VM, Linux 7.0.0-48, shipped mldr | 5 | 4 | stopped at respawn 3 to 16 | 50 to 197 s |
+| VM, Linux 7.0.0-48, patched | 4 | 0 | 17 | 52 to 57 s |
+| Codespace, Linux 6.8.0-1070-azure, patched | 3 | 0 | 17 | 49 s (first after setup: 166 s) |
+| Codespace, Linux 6.8.0-1070-azure, shipped mldr (control) | 1 | 1, after 89 s, at cloudd respawn 13 | | 51 s |
+
+- The control boot in the codespace showed the same stuck child in `socket_bitmap_put` and the same end of
+  `launchd.log`.
+- `boot.sh` passed on the first try in all 7 patched boots. With the shipped mldr the control needed 5 tries
+  (3 failed the check, 1 had no home screen), and 3 of 5 VM runs needed 2 or 3.
+- Scroll in the codespace, warm boots, best 1 s of each of 32 swipes: 8 to 37 fps; 20 of them 15 to 20.
+- 15 of 239 actions of the patched soaks drew no frame in their 5 to 6 s window (14 Home presses; 1 launch of Settings when it was already open), never twice in a row. Home often
+  needs 2 to 4 s for its first frame, so these may be slow, not lost. Not checked.
+
+Not tested: runs longer than 15 min, real app use, the iOS 27.2 path, and whether x86sim 0.15.2's stop in this
+codespace had the same cause.
+
+**Open: cloudd crashes at every start**
+
+launchd reports SIGILL, but it is an uncaught exception, not a CPU feature. `com.apple.cloudd.log` shows
+`NSInvalidArgumentException: -[NSPlaceholderString initWithUTF8String:]: NULL cString` from CloudKit. The call site
+in the dyld cache calls `dyld_shared_cache_file_path()` and passes the result to `initWithUTF8String:`. So that
+function seems to return NULL under pre2 (not confirmed by a direct call). One VM boot with `com.apple.cloudd`
+taken out of `rundev.sh`'s job list ran 15 min without a stop; clients then get failed lookups for cloudd names.
+We do not ship that change.
 
 **Next**
 
-1. Run the same scripts on an x86 machine with a current kernel (6.11 or newer) and see if the phone still stops.
-2. Find the lost reply in darlingserver for one stuck call (trace the reply port, as in
-   `docs/ios-upstream-notes.md` item 3a). The upstream RPC table changed after pre2, so a newer darlingserver
-   needs a newer Darling userland too.
-3. Or port the x86_64 path to a current x86sim (it has about 2,300 commits of Darling fixes after pre2).
-4. Then: snapshot a booted phone, trim daemons, and connect Emuly's runner and stream.
+1. Run longer soaks (hours) and real app flows with the patched mldr.
+2. Fix the cloudd crash (make `dyld_shared_cache_file_path()` return the cache path), or leave cloudd out.
+3. Check x86sim/darling `15b7f4b5e` ("mldr: never replace an open descriptor when placing RPC sockets"). pre2's
+   `socket_bitmap_put` shrink loop looks able to drop a bit that is still in use. Not confirmed, not backported.
+4. Or port the x86_64 path to a current x86sim (it has about 2,300 commits of Darling fixes after pre2, with both
+   mldr fixes).
+5. Then: snapshot a booted phone, trim daemons, and connect Emuly's runner and stream.
 
 ## Files
 

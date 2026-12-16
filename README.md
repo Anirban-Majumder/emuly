@@ -84,8 +84,8 @@ Emuly never bills you and never resells GitHub access. Use one GitHub account pe
 
 Emuly phones are Android. An iOS phone in a codespace is an experiment and is not in the app or the API yet.
 iOS 26.5 (native x86_64, x86sim v0.1.0-pre2) runs in a 4-core codespace with no GPU: it boots to the home screen
-in 48 to 71 s and scrolls at 25 to 32 fps. It is not reliable yet: SpringBoard stops answering after about 5 min.
-The codespace's old kernel (Linux 6.8) may be the cause; this needs a test on an x86 machine with a current kernel.
+in about 50 s and scrolls at 15 to 30 fps. The stop after a few minutes was a deadlock in Darling's loader; the
+setup script builds a patched loader, and 3 of 3 boots then ran 15 min without stopping. Longer runs are not tested.
 Scripts: [`phone/scripts/ios-x86/`](phone/scripts/ios-x86/README.md).
 
 Findings: [docs/ios-evidence/x86-ios26-native/](docs/ios-evidence/x86-ios26-native/README.md).

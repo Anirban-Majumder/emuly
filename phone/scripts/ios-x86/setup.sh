@@ -8,6 +8,7 @@ umask 022
 HERE=$(cd "$(dirname "$0")" && pwd)
 APPIMAGE=https://github.com/x86sim/x86sim/releases/download/v0.1.0-pre2/x86code-0.1.0-pre2-x86_64.AppImage
 APPIMAGE_SHA256=${APPIMAGE_SHA256:-7a5776486f9baaa9e7e79b46f64ff33509037baec1dadeea497265cefd185855}
+MLDR_ORIG_SHA256=6aca8c78998ad1f91ca1cc676ae0216bb9b4f623fb534f81a70afece088f0e3b   # the mldr in that AppImage
 BUILD=23F73                            # iOS 26.5 RC, universal (x86_64 + arm64)
 step() { echo "=== $1 $(date -u +%T)"; }
 
@@ -25,7 +26,7 @@ step packages
 [ -e /usr/local/bin/systemctl ] && sudo mv /usr/local/bin/systemctl /usr/local/bin/systemctl.fake
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq acl python3 python3-dnspython python3-numpy python3-pil \
-  openssl libvulkan1 mesa-vulkan-drivers ffmpeg gdb strace >/dev/null
+  openssl libvulkan1 mesa-vulkan-drivers ffmpeg gdb strace clang patch curl >/dev/null
 sudo setfacl -b -k /tmp && sudo chmod 1777 /tmp   # setfacl was not there yet at the sysctl step
 
 # A default ACL on /tmp makes LaunchDaemons world-writable, and launchd then refuses them.
@@ -60,9 +61,22 @@ EOF
 fi
 if [ ! -u /opt/x86code/darling/bin/darling ]; then
   step darling
+  sudo rm -rf /opt/x86code/darling
   sudo mkdir -p /opt/x86code && sudo cp -a "$P/darling" /opt/x86code/
   sudo chown -R "$(id -u):$(id -g)" /opt/x86code && sudo chmod 755 /opt/x86code /opt/x86code/darling
   sudo chown root:root /opt/x86code/darling/bin/darling && sudo chmod 4755 /opt/x86code/darling/bin/darling
+fi
+# pre2's mldr hangs a forked child on a mutex that another thread held at the fork. launchd_sim then never returns
+# from a spawn and the phone stops answering after a few minutes. Build mldr with our patch and put it in place of
+# the shipped one. mldr.orig is the marker: the "darling" step above makes a fresh copy without it.
+MLDR=/opt/x86code/darling/libexec/darling/usr/libexec/darling/mldr
+if [ ! -e "$MLDR.orig" ]; then
+  step "mldr (fork fix)"
+  echo "$MLDR_ORIG_SHA256  $MLDR" | sha256sum -c -
+  bash "$HERE/build-mldr.sh" /tmp/old/mldr-build >/tmp/old/mldr-build.log 2>&1 \
+    || { grep -E "error|build-mldr|FAILED|Hunk" /tmp/old/mldr-build.log | head -20; echo "mldr build failed: /tmp/old/mldr-build.log" >&2; exit 1; }
+  tail -1 /tmp/old/mldr-build.log
+  cp -p "$MLDR" "$MLDR.orig" && install -m 755 /tmp/old/mldr-build/out/mldr "$MLDR"
 fi
 if [ ! -e /tmp/old/.runtime-done ]; then
   step "fetch runtime $BUILD"
