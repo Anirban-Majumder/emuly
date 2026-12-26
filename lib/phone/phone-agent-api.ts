@@ -725,6 +725,8 @@ export function createPhoneAgentApi({ user, phones, phone, service, adb, uploadT
             ...(runnerSaid ? {} : checkScreenFirst(id, key !== undefined)) }, status === 415 ? 400 : status);
         }
         if (binary && download && response.body) {
+          // TODO: Let agents download large files straight from the phone. Each byte here is Vercel Fast Origin Transfer.
+          // Plan: docs/direct-download-plan.md. Start with its steps 0 and 1 (test the port proxy, store the size of each pull).
           // Stream the file through. Buffering it here would hit the Vercel response limit again.
           await record(identity, id, args, 0, note);
           const headers: Record<string, string> = { "Content-Type": response.headers.get("content-type") ?? "application/octet-stream",
