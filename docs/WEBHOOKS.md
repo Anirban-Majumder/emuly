@@ -34,10 +34,8 @@ only when `EMULY_BASE_URL` itself has the hostname `localhost`.
 
 ## Existing lifecycle limits
 
-The current phone control plane does not connect the emulator runner or adb.
-GitHub `Available` therefore remains `booting`; it must not emit `phone.ready`.
-That event is supported by subscriptions and delivery, and the state transition
-emitter includes it for the eventual confirmed `running` transition.
+GitHub `Available` alone keeps the phone in `booting`; `phone.ready` is emitted
+only after runner setup confirms the phone is running (`lib/phone/phone-mutations.ts`).
 
 The current delete UI remains unavailable. Reconciliation emits `phone.deleted`
 when GitHub reports deletion; M4 does not add destructive phone controls.
