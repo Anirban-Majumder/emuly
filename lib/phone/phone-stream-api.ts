@@ -55,6 +55,8 @@ export function createPhoneStreamApi({ user, phone, open, observation, issue, di
         : issueStreamTicket({ userId: identity.id, phoneId: id, origin, cookie, open: () => open(identity.id, id, identity.sessionId) });
       // relay=0: the page will try the direct port first, so it needs no relay ticket (two Turso writes).
       // If direct fails, the page asks again with relay=1. A missing direct ticket still gets a relay one.
+      // Keep direct available even with relay=1. The user may switch networks while the
+      // request is in flight, so a remembered failure should never force a relay-only response.
       const wantRelay = new URL(request.url).searchParams.get("relay") !== "0";
       const [early, attemptId, directStream] = await Promise.all([
         wantRelay ? relayTicket() : undefined,
