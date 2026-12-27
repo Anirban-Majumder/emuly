@@ -94,15 +94,18 @@ URLs other than localhost. The local `--prod` path is different:
 ## Prebuilds and phone boot time
 
 Keep the default template (`codewarnab/emuly`, now public) for fast boots:
-Codespaces use its existing prebuild for `.devcontainer/phone/devcontainer.json`.
+Codespaces use its existing prebuild for `.devcontainer/phone/devcontainer.json`
+(or `.devcontainer/phone-playstore/devcontainer.json` for Google Play phones).
 No setup is needed.
 
 A fork selected with `EMULY_TEMPLATE_REPO` has no prebuild, so each new phone
 performs a full cold boot. In the fork, open **Settings → Codespaces → Set up
-prebuild**, choose the branch, `.devcontainer/phone/devcontainer.json`, and the
+prebuild**, choose the branch, the devcontainer file above, and the
 regions you use. Prebuild storage is billed to the fork owner. Set
-`EMULY_TEMPLATE_REPOSITORY_ID` to the fork's matching repository ID and
-`EMULY_DEVCONTAINER_PATH=.devcontainer/phone/devcontainer.json`.
+`EMULY_TEMPLATE_REPOSITORY_ID` to the fork's matching repository ID,
+`EMULY_DEVCONTAINER_PATH=.devcontainer/phone/devcontainer.json`, and
+`EMULY_PLAYSTORE_DEVCONTAINER_PATH=.devcontainer/phone-playstore/devcontainer.json`
+for Google Play phones (plus optional `EMULY_TEMPLATE_REF` for a non-default branch).
 Emulator and runner setup still runs after the Codespace becomes Available.
 
 ## Volumes and backups
