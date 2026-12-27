@@ -48,6 +48,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm test | tee test.log
+        shell: bash
         env:
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}/3
       - name: 10 slowest tests
