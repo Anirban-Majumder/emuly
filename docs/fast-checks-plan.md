@@ -155,6 +155,8 @@ Done:
 - The recording timeline tests run side by side. They ran alone at the end of the suite, with an idle CPU.
 - `poller` and `webhooks` tests pass an unref'd `sleep`. A stop watch held each process for 3 s after its last test.
 - `every runner file parses` uses one process, not one for each file.
+- CI splits the test files over 3 runners (`--test-shard`). Before that, 3 CI runs took 52, 60 and 62 s, against a
+  p50 of 61 s: the test step was faster (25 to 32 s), but one runner stayed limited by its CPU.
 
 Tried and not kept: `"type": "module"` in `package.json` (Node parses each `.ts` file twice without it). It saves 1 s
 of 26 s and changes how the production server loads files.
@@ -165,7 +167,7 @@ of 26 s and changes how the production server loads files.
 |---|---|
 | `node --test` → `bun test` | Bun's `node:test` mocks are incomplete. 107 test files use `node:test`. After Phase 1 the gain is small. |
 | Blacksmith or other paid runners | Waiting is already 3 s. The repo is public, so GitHub runners cost nothing. |
-| Shards, or running only the tests the diff reaches | Not needed when the whole suite takes about 15 s. Revisit if it grows past 30 s. |
+| Running only the tests the diff reaches | Not needed: the suite is split over 3 runners since Phase 6. |
 | Skipping the TypeScript check in `next build` | Pushes go straight to `main`, so CI is not required before deploy. Skipping it would check less. Revisit with a merge queue or required checks. |
 | eslint, prettier, esbuild, tsx, nodemon, ioredis, pg, mysql2, better-sqlite3, aws-sdk, sharp, dotenv → bun | Not used in this repo. It uses Next, `@libsql/client` and plain `node`. |
 | Adding a linter or formatter (oxlint, `bun lint`, `bun fmt`) | Would check more, which is allowed, but it's new work, not a speed fix. A separate decision. |
