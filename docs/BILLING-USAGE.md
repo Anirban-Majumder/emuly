@@ -14,7 +14,7 @@ The REST usage API and automatic stop continue to use the local estimate.
 
 Migration 5 preserves existing saved allowances as overrides.
 New settings saves create an override only when an allowance is explicitly submitted.
-Restoring automatic allowance clears the override. An unknown plan uses the Free allowance and is labeled unverified.
+Choosing Free or Pro in settings or onboarding clears the custom override. An unknown plan falls back to the Free allowance and displays as GitHub Free.
 The last known plan remains available during an outage.
 
 **Current state (2026-11-26):** login asks for `codespace` only. The old `/auth/start?billing=1` path that added `user` is removed.
