@@ -33,7 +33,7 @@ import { storedLinks } from "../../../../../lib/phone/links-events";
 import { runnerEventsUrl } from "../../../../../lib/phone/runner-events";
 import { HostSpecs } from "@/components/phone/host-specs";
 import { StorageNotice } from "@/components/phone/storage-notice";
-import { visibleStorageState } from "@/lib/phone/storage-state";
+import { storageState } from "@/lib/phone/storage-state";
 import { PhoneLinks } from "@/components/phone/phone-links";
 import { AgentTasks } from "@/components/phone/agent-tasks";
 import { env } from "../../../../../lib/env";
@@ -87,9 +87,9 @@ async function StoredPhone({ phone, user, search }: {
   const tab = (rawTab && tabSet.has(rawTab) ? rawTab : "log") as Tab;
   // Only a browser signed in as an agent gets the screen elements. People and their screen readers do not.
   const elements = user.authKind === "agent";
-  // Low storage (docs/phone-image-versioning.md). "none" unless EMULY_STORAGE_NOTICE=on and the runner
-  // reported fresh, low values. Only for a running phone: a stopped phone's disk cannot change.
-  const storageNow = phone.state === "running" ? visibleStorageState(phone, Date.now()) : { kind: "none" as const };
+  // Low storage (docs/phone-image-versioning.md). "none" unless the runner reported fresh, low values.
+  // Only for a running phone: a stopped phone's disk cannot change.
+  const storageNow = phone.state === "running" ? storageState(phone, Date.now()) : { kind: "none" as const };
   const storage = storageNow.kind === "none" ? null : storageNow;
   const machine = machineRows(phone.machine, phone.cores);
   const hostRows = storage ? machine.map(([k, v]): [string, string] => k === "Disk" ? [k, `${storage.freeGb} GB free of ${storage.totalGb} GB`] : [k, v]) : machine;

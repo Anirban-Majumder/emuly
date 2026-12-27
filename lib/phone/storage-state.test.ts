@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { storageNoticeMode, storageState, visibleStorageState } from "./storage-state.ts";
+import { storageState } from "./storage-state.ts";
 
 const now = Date.parse("2026-12-10T12:00:00Z");
 const fresh = new Date(now - 5 * 60_000).toISOString();
@@ -24,12 +24,4 @@ test("storageState shows a message only when every value is known, fresh and low
   ];
   for (const [name, change, kind] of cases) assert.equal(storageState({ ...base, ...change }, now).kind, kind, name);
   assert.deepEqual(storageState({ ...base, image_version: 1, disk_free_mb: 1536 }, now), { kind: "old", freeGb: 1.5, totalGb: 30 });
-});
-
-test("the switch is off unless set exactly, and only on shows users anything", () => {
-  assert.deepEqual([undefined, "", "ON", "true", "shadow", "on"].map(value => storageNoticeMode(value)), ["off", "off", "off", "off", "shadow", "on"]);
-  const old = { ...base, image_version: 1 };
-  assert.equal(visibleStorageState(old, now, "off").kind, "none");
-  assert.equal(visibleStorageState(old, now, "shadow").kind, "none");
-  assert.equal(visibleStorageState(old, now, "on").kind, "old");
 });

@@ -17,6 +17,9 @@ export type SkillUpdate = {
   without_node: string;
 };
 
+// TODO: Let the CLI offer the skill update too. The CLI updates itself (updateCli in bin/emuly.mjs), but the skill
+// needs a separate step that is easy to skip. The CLI could compare the installed skill with the latest one and
+// print one line with the update command. The agent runs it only after the user approves once.
 export function skillUpdate(request: Request | undefined, latest: string, baseUrl: string, skill: string): SkillUpdate | null {
   const raw = request?.headers.get(SKILL_HEADER)?.trim() ?? "";
   const installed = /^[0-9a-f]{12}$/.test(raw) ? raw : null;

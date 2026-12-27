@@ -1,7 +1,7 @@
 import type { Client } from "@libsql/client";
 import { eachLimited } from "./scheduler.ts";
 import { CoordinationBusyError } from "../data/coordination.ts";
-import { storageNoticeMode, storageState } from "./storage-state.ts";
+import { storageState } from "./storage-state.ts";
 
 /** What GET /health on a runner returns. `busy` exists from runner version 17. */
 export type RunnerHealth = {
@@ -93,7 +93,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
   clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), log = message => console.log(message) }: RunnerUpdateDeps) {
   const failures = new Map<string, { count: number; until: number }>();
   const active = new Set<string>();
-  /** Last storage state logged per phone, so shadow mode logs a change once (docs/phone-image-versioning.md). */
+  /** Last storage state logged per phone, so a change is logged once (docs/phone-image-versioning.md). */
   const storageSeen = new Map<string, string>();
 
   // TODO: Make updates safer with a staged rollout. Today a deploy gives a new RUNNER_VERSION to every quiet phone.
@@ -141,6 +141,13 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
   const saveDisk = `(?2 IS NOT NULL AND (${newerImage} OR disk_free_mb IS NULL OR abs(disk_free_mb - ?2) > 256
     OR disk_checked_at IS NULL OR disk_checked_at < ?6))`;
 
+  // TODO: Log why Android fails after it was ready. Today /health only says booted: false, so the cause is lost.
+  // The runner should report what failed (the emulator process with its exit code, the Android system, or one app)
+  // and the package in front, then save it as an event here. Never log screen text or app data.
+  // Failures during a boot have their own TODO in phone-mutations.ts.
+  // TODO: Restart Android when the emulator process dies. Today android_state stays "ready" and nothing starts it again,
+  // so the phone looks fine but does not answer until someone stops and starts it. Restart once and tell the user.
+  // If it dies again soon, stop and show the reason, so a crashing app cannot cause a restart loop.
   async function recordHealth(phone: UpdatePhone, health: RunnerHealth) {
     const { imageVersion, diskFreeMb, diskTotalMb } = hostFields(health);
     if (imageVersion === null && diskFreeMb === null) return record(phone, health.version);
@@ -157,7 +164,6 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
       WHERE id = ?5 AND ((?7 IS NOT NULL AND runner_version IS NOT ?7) OR ${newerImage} OR ${saveDisk})`,
       args: [imageVersion, diskFreeMb, diskTotalMb, at, phone.id, stale, runnerVersion] })
       .catch(error => log(`[runner-update] ${phone.id}: health not saved (${error instanceof Error ? error.name : "unknown"})`));
-    if (storageNoticeMode() === "off") return;
     const state = storageState({ image_version: imageVersion, disk_free_mb: diskFreeMb, disk_total_mb: diskTotalMb, disk_checked_at: at }, clock());
     if ((storageSeen.get(phone.id) ?? "none") === state.kind) return;
     if (storageSeen.size >= 5000) storageSeen.clear();

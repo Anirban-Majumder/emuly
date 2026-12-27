@@ -35,15 +35,3 @@ export function storageState(phone: StorageInput, now: number): StorageState {
   // A version above this server's (an old deploy) counts as current: it never gives "old".
   return { kind: version < PHONE_IMAGE_VERSION ? "old" : "full", ...sizes };
 }
-
-/** EMULY_STORAGE_NOTICE: off (default), shadow (log only), on (users see it). The one kill switch. */
-export type StorageNoticeMode = "off" | "shadow" | "on";
-
-export function storageNoticeMode(value = process.env.EMULY_STORAGE_NOTICE): StorageNoticeMode {
-  return value === "on" || value === "shadow" ? value : "off";
-}
-
-/** What users see: the state only when the switch is on, else "none". */
-export function visibleStorageState(phone: StorageInput, now: number, mode = storageNoticeMode()): StorageState {
-  return mode === "on" ? storageState(phone, now) : NONE;
-}

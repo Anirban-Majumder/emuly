@@ -2,7 +2,7 @@ import { uiAdvice, uiRead, uiTimings, waitUi, type UiRead } from "./ui-read.ts";
 import { parsePhoneError } from "./phone-response.ts";
 import "server-only";
 import { bootNoteView } from "./boot-finish.ts";
-import { visibleStorageState } from "./storage-state.ts";
+import { storageState } from "./storage-state.ts";
 import { NO_STORE, InputError, bad, errorResponse, inputReply, json, withField } from "../http.ts";
 import { cleanHash } from "./clean-hash.ts";
 import { INLINE_MAX, TALKBACK_ACTIONS, TALKBACK_RATE, talkbackRatePercent } from "../../phone/runner/contracts.mjs";
@@ -292,11 +292,11 @@ export function createPhoneAgentApi({ user, phones, phone, service, adb, uploadT
     ...writableSystemView(stored),
     // Only after a boot where Android restarted for an empty home screen (phone/scripts/boot.sh explains the race).
     ...bootNoteView(stored.boot_note),
-    // Only when EMULY_STORAGE_NOTICE=on and fresh values show low disk (docs/phone-image-versioning.md).
+    // Only when fresh values show low disk (docs/phone-image-versioning.md).
     ...storageView(stored),
   });
   const storageView = (stored: PhoneView) => {
-    const state = stored.state === "running" ? visibleStorageState(stored, Date.now()) : { kind: "none" as const };
+    const state = stored.state === "running" ? storageState(stored, Date.now()) : { kind: "none" as const };
     return state.kind === "none" ? {} : { storage: { state: state.kind, free_gb: state.freeGb, total_gb: state.totalGb } };
   };
   const record = async (identity: Identity, id: string, args: string[], exitCode: number, note: string | null) => {
