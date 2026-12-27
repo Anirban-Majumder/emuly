@@ -23,9 +23,6 @@ Codespaces used outside Emuly are not counted. An `InfoTip` on the strip says th
 The `user` scope was not added to the UI because it gives full profile read/write access
 and its access to the billing endpoint is not confirmed. A GitHub App has a read-only "Plan" permission instead.
 
-Billing connection adds optional `user` to the existing OAuth `codespace` scope.
-Login requires only `codespace`. Declining the billing request preserves the existing session.
-Reconnecting billing cannot switch the signed-in account.
 No tokens are included in URLs, reports, cache keys, or browser props.
 
 ## Documentation checked on 2026-11-07
