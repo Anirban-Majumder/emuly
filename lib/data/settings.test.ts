@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "./database.ts";
-import { migrateHosted } from "./hosted-migrations.ts";
+import { migrateForTest } from "./test-database.ts";
 import { choosePlan, chosenPlan, clearAllowanceOverride, userSettings, updateSettings, SettingsInputError, saveHoursSetting } from "./settings.ts";
 import { createSettingsApi } from "./settings-api.ts";
 
@@ -16,7 +16,7 @@ const DEFAULTS = { allowance_core_hours: 120, default_machine: null, default_idl
 
 async function memoryDatabase() {
   const database = createClient({ url: "file::memory:" });
-  await migrateHosted(database);
+  await migrateForTest(database);
   for (const id of [1, 2]) await database.execute({ sql: `INSERT INTO users
     (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
     VALUES (?, ?, 'fixture', ?, 'codespace', '2026-11-01', '2026-11-01')`, args: [id, id, Buffer.from("fixture")] });
@@ -170,7 +170,7 @@ test("Hours field saves validate runtime input and preserve other controls and u
 test("a settings save that fails on billing_settings rolls back the user_settings write too", async () => {
   const database = createClient({ url: "file::memory:" });
   try {
-    await migrateHosted(database);
+    await migrateForTest(database);
     for (const id of [1, 2]) await database.execute({ sql: `INSERT INTO users
       (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
       VALUES (?, ?, 'fixture', X'00', 'codespace', '2026-11-01', '2026-11-01')`, args: [id, id] });

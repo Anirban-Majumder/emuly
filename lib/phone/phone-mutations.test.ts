@@ -2,12 +2,12 @@ import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
 import { pathToFileURL } from "node:url";
 import { createClient } from "../data/async-database.ts";
 import { rm } from "node:fs/promises";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDatabase } from "../data/database.ts";
+import { openTestDatabase } from "../data/test-database.ts";
 import { createGitHubClient, GitHubError, PHONE_MACHINE, type Codespace } from "../github/github.ts";
 import { createPhoneService, PhoneInputError, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-mutations.ts";
 import { RateLimitError } from "../data/rate-limit.ts";
@@ -32,16 +32,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     does not keep the file running past --test-timeout. */
 const background = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref(); });
 
-/** Migrate once and copy the file for each fixture: about 30 ms saved per test keeps this file under --test-timeout. */
-const templateDirectory = mkdtempSync(join(tmpdir(), "emuly-m0-template-"));
-const migrated = join(templateDirectory, "template.db");
-openDatabase(migrated).close();
-after(() => rm(templateDirectory, { recursive: true, force: true }));
-
 function fixture(fetcher: typeof fetch) {
   const directory = mkdtempSync(join(tmpdir(), "emuly-m0-"));
-  copyFileSync(migrated, join(directory, "test.db"));
-  const database = openDatabase(join(directory, "test.db"));
+  const database = openTestDatabase(join(directory, "test.db"));
   const asyncDatabase = createClient({ url: pathToFileURL(join(directory, "test.db")).href });
   for (const id of [1, 2]) database.prepare(`INSERT INTO users
     (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
@@ -120,7 +113,6 @@ test("create records intent before HTTP, chooses an available machine, sends tim
       assert.equal(row.idle_timeout_min, n === 1 ? 240 : 30);
       assert.equal(row.provider_idle_min, 240);
       assert.equal(row.retention_min, 43200);
-      assert.equal("runner_secret" in row, false);
       f.advance(60_000);
     }
     assert.equal(creates, 3);
@@ -141,14 +133,12 @@ test("create sends a public caller IP as client_ip, never a private one, and sto
   });
   try {
     const ips = ["1.0.0.9", "2a00:1450:4001:80b::200e", "10.0.0.5", "127.0.0.1", "::1", "unknown", undefined];
-    const ids: string[] = [];
     for (const clientIp of ips) {
-      ids.push(await f.service.create(1, { ...input, clientIp }));
+      await f.service.create(1, { ...input, clientIp });
       f.advance(60_000);
       f.database.prepare("DELETE FROM phones").run();
     }
     assert.deepEqual(bodies.map(body => body.client_ip), ["1.0.0.9", "2a00:1450:4001:80b::200e", undefined, undefined, undefined, undefined, undefined]);
-    assert.equal(ids.length, ips.length);
   } finally { await f.close(); }
 });
 

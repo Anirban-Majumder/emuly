@@ -31,9 +31,14 @@ jobs:
       - run: pnpm exec next typegen
       - run: pnpm lint
 
+  # Three runners share the test files. One runner is limited by its CPU (docs/fast-checks-plan.md, Phase 6).
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -43,6 +48,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm test | tee test.log
+        shell: bash
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/3
       - name: 10 slowest tests
         if: always()
         run: grep -E '^\s*✔ .*\(([0-9.]+)ms\)$' test.log | sed -E 's/.*\(([0-9.]+)ms\)$/\1 &/' | sort -rn | head -10 | cut -d' ' -f2- || true

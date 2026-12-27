@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { validateStep, type Step } from "./diagnostic-contract.ts";
 import { createDiagnostics, diagnosticHealth, measure, writeFailureClass } from "./diagnostics.ts";
 import { diagnosticReport } from "./diagnostic-reports.ts";
@@ -16,7 +16,7 @@ const record: Step = { stepId: "a".repeat(32), producer: "setup", producerRunId:
 
 async function fixture() {
   const database = createClient({ url: "file::memory:" });
-  await migrateHosted(database);
+  await migrateForTest(database);
   await database.executeMultiple(`INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
     VALUES (1, 1, 'synthetic-private-login', X'00', '', '${ts}', '${ts}'), (2, 2, 'other', X'00', '', '${ts}', '${ts}');
     INSERT INTO phones (id, user_id, codespace_name, repo_full_name, machine, state, created_at)

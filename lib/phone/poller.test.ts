@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDatabase } from "../data/database.ts";
+import { openTestDatabase } from "../data/test-database.ts";
 import { createGitHubClient, GitHubError, type Codespace } from "../github/github.ts";
 import { createPhoneService } from "./phone-mutations.ts";
 import { createStatePoller, SUSPENDED_DETAIL, SUSPENDED_RETRY_MS } from "./poller.ts";
@@ -17,7 +17,7 @@ import type { OutgoingEvent } from "../data/events.ts";
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "emuly-poller-"));
-  const database = openDatabase(join(directory, "test.db"));
+  const database = openTestDatabase(join(directory, "test.db"));
   const asyncDatabase = createClient({ url: pathToFileURL(join(directory, "test.db")).href });
   let time = Date.parse("2026-11-07T00:00:00Z");
   const clock = () => time;
@@ -49,7 +49,9 @@ function fixture() {
     return Response.json(space);
   } });
   const emit = (event: OutgoingEvent) => { outgoing.push(event); };
-  const service = createPhoneService({ database: asyncDatabase, github, clock, emit, encrypt: value => Buffer.from(value) });
+  // Unref'd, so a stop watch that still waits when the tests end does not hold the process for 3 s.
+  const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref(); });
+  const service = createPhoneService({ sleep, database: asyncDatabase, github, clock, emit, encrypt: value => Buffer.from(value) });
   const makeTick = () => createStatePoller({ database: asyncDatabase, clock, emit, sync: service.sync, autoStop: service.autoStop });
   return {
     asyncDatabase, database, spaces, calls, outgoing, failures, service, clock, makeTick,

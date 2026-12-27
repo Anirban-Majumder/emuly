@@ -10,6 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../data/database.ts";
+import { openTestDatabase } from "../data/test-database.ts";
 import { seal, open, contexts } from "../auth/crypto-core.ts";
 import { createWebhookService } from "./webhooks.ts";
 import { createWebhookOutbox } from "./webhook-outbox.ts";
@@ -23,7 +24,7 @@ const publicDns: ResolveHost = async () => [{ address: "93.184.216.34", family: 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "emuly-webhook-"));
   const filename = join(directory, "test.db");
-  let database = openDatabase(filename);
+  let database = openTestDatabase(filename);
   const asyncDatabase = createClient({ url: pathToFileURL(filename).href });
   const key = randomBytes(32).toString("base64");
   let time = Date.parse("2026-11-07T12:00:00Z");
@@ -345,7 +346,9 @@ test("phone operations enqueue actual lifecycle events once, preserving stop rea
       return path === "/user/codespaces" ? Response.json({ codespaces: deleted ? [] : [space,
         { id: 999, name: "foreign-space", state: "Shutdown" }] }) : Response.json(space);
     } });
-    const service = createPhoneService({ database: f.asyncDatabase, github, encrypt: f.encrypt, clock: f.clock });
+    // Unref'd, so a stop watch that still waits when the tests end does not hold the process for 3 s.
+    const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref(); });
+    const service = createPhoneService({ sleep, database: f.asyncDatabase, github, encrypt: f.encrypt, clock: f.clock });
     const id = await service.create(1, { repository: "fixture/template", repositoryId: 1, idleTimeoutMin: 30, devcontainerPath: ".devcontainer/devcontainer.json" });
     const events = () => f.database.prepare("SELECT type, body FROM webhook_deliveries WHERE webhook_id = ? ORDER BY rowid").all(hook.id)
       .map(row => ({ type: row.type, ...JSON.parse(String(row.body)) }));

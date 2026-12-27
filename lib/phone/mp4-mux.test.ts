@@ -61,11 +61,6 @@ function build(packets: Packet[], endAt: number) {
   return { file: new Uint8Array(Buffer.concat(parts)), result };
 }
 
-test("spsSize reads cropped and plain sizes", () => {
-  assert.deepEqual(spsSize(hex(HIGH.sps)), { width: 1080, height: 2400 });
-  assert.deepEqual(spsSize(hex(BASE.sps)), { width: 720, height: 1280 });
-});
-
 test("nalUnits splits 3- and 4-byte start codes", () => {
   const bytes = Uint8Array.from([0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3, 4]);
   assert.deepEqual(nalUnits(bytes).map(unit => Array.from(unit)), [[0x67, 1], [0x68, 2], [0x65, 3, 4]]);

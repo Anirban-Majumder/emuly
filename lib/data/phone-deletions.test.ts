@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createClient } from "./async-database.ts";
-import { migrateHosted } from "./hosted-migrations.ts";
+import { migrateForTest } from "./test-database.ts";
 import {
   PHONE_DELETE_TTL_MS, claimPhoneDeleteRequest, createPhoneDeleteRequest,
   denyPhoneDeleteRequest, finishPhoneDeleteRequest, getPhoneDeleteRequest, getPhoneDeleteRequestByToken,
@@ -13,7 +13,7 @@ const NOW = Date.parse("2026-11-09T12:00:00Z");
 
 async function fixture() {
   const client = createClient({ url: "file::memory:" });
-  await migrateHosted(client);
+  await migrateForTest(client);
   await client.execute(`INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
     VALUES (1, 123, 'test-user', X'00', 'codespace', '2026-01-01', '2026-01-01')`);
   await client.execute(`INSERT INTO phones (id, user_id, codespace_name, repo_full_name, machine, state, created_at)

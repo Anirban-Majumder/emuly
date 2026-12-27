@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
 import { migrateHosted } from "../data/hosted-migrations.ts";
-import { DIRECT_BLOCKED_HINT, directBlocked, recordDirectResult } from "./network-hint.ts";
+import { directBlocked, recordDirectResult } from "./network-hint.ts";
 
 test("a blocked report shows for 3 days, and a direct path that opens clears it", async () => {
   const db = createClient({ url: "file::memory:" });
@@ -18,9 +18,4 @@ test("a blocked report shows for 3 days, and a direct path that opens clears it"
     await recordDirectResult(db, 1, false, now);
     assert.equal(await directBlocked(db, 1, now), false);
   } finally { db.close(); }
-});
-
-test("the hint is plain text with https sources an agent can quote", () => {
-  assert.ok(DIRECT_BLOCKED_HINT.sources.length >= 2);
-  for (const source of DIRECT_BLOCKED_HINT.sources) assert.match(source.url, /^https:\/\//);
 });

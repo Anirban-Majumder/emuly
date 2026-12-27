@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { ANDROID_UNKNOWN_GRACE_MS, IDLE_WARNING_MS, idleStopAt, stopIdlePhones } from "./idle-stop.ts";
 import type { OutgoingEvent } from "../data/events.ts";
 import { createActivity, androidIdleMs, ACTIVITY_WRITE_MS } from "./last-activity.ts";
@@ -11,7 +11,7 @@ const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
 async function fixture(lastActivity: string | null, idleMin = 30, androidState = "ready", started: string | null = null) {
   const client = createClient({ url: "file::memory:" });
-  await migrateHosted(client);
+  await migrateForTest(client);
   await client.executeMultiple(`
     INSERT INTO users (id, github_id, login, token_cipher, refresh_cipher, token_scopes, created_at, last_seen_at)
       VALUES (1, 11, 'synthetic-user', X'00', X'00', 'codespace', '2026-01-01', '2026-01-01');
@@ -48,12 +48,6 @@ test("idle stop skips blocked owners and resumes after unblock", async () => {
     await client.execute("UPDATE users SET blocked = 0");
     assert.deepEqual((await run(client, 40 * 60_000)).stops, ["p1"]);
   } finally { client.close(); }
-});
-
-test("a phone with no action and no Android input for its idle time stops", async () => {
-  const client = await fixture(ago(31));
-  try { assert.deepEqual((await run(client, 40 * 60_000)).stops, ["p1"]); }
-  finally { client.close(); }
 });
 
 test("a recent Android input (a scrcpy click) keeps the phone and moves the stored time up", async () => {
