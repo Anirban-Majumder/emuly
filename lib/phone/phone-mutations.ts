@@ -918,6 +918,10 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         // Diagnostics (anonymous): a delete. The time counted is the phone's whole life since its last start or stop.
         states.record({ from: previous.state, to: "deleted", reason: "user", since: previous.last_stopped_at ?? previous.last_started_at });
         await event(userId, id, "step", "delete accepted", queries);
+        await emit({ userId, type: "phone.deleted", createdAt: iso(), data: {
+          phone: { id, name: previous.codespace_name, state: "deleted", machine: previous.machine },
+          reason: "user",
+        } }, queries);
         return previous;
       });
       disconnect?.(userId, id, previous.codespace_name);

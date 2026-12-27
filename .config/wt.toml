@@ -1,7 +1,8 @@
 #:schema https://worktrunk.dev/schema/project-config.json
 
 [pre-start]
-copy = "wt step copy-ignored"
+# Windows Terminal also installs wt.exe and may come first on PATH.
+copy = "if command -v git-wt >/dev/null 2>&1; then git-wt step copy-ignored; else wt step copy-ignored; fi"
 
 [post-start]
 install = "pnpm install --frozen-lockfile"

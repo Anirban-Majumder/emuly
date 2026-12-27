@@ -1,6 +1,7 @@
 # Phone image versions and low storage
 
-Status: plan, not built. Written 10 Dec 2026.
+Status: implemented. Low-storage notices are always enabled for eligible phones.
+The original rollout plan below is historical. The flag and shadow mode have been removed.
 
 ## 1. The problem
 
@@ -191,9 +192,9 @@ To do:
 4. **Make a new phone** opens the create form with the old phone's settings. It never deletes the old phone. After the new phone is ready, the old phone shows a normal "Delete phone" link with the usual confirm dialog.
 5. The user can close the notice. Closed means hidden for 7 days for that phone (a cookie, no DB write).
 
-## 10. Kill switch, shadow mode and rollback
+## 10. Original rollout controls (retired)
 
-One server setting, `EMULY_STORAGE_NOTICE`, read in one place (`lib/phone/storage-state.ts`):
+The server used to read `EMULY_STORAGE_NOTICE`. Changing it now has no effect.
 
 | Value | Effect |
 |---|---|
@@ -205,7 +206,7 @@ Rollback for each part:
 
 | Part | How to roll back | User impact of rollback |
 |---|---|---|
-| UI and agent `storage` field | Set `EMULY_STORAGE_NOTICE=off` in Vercel and redeploy (about 2 min). | None. Pages look as today. |
+| UI and agent `storage` field | Revert the notice change and redeploy. | The notice and optional field disappear. |
 | Server saves values | Revert the commit. | None. Columns stay, unused. |
 | Runner `/health` fields | Revert and raise `RUNNER_VERSION`; the updater installs it. Or leave it: the server ignores fields it does not read. | None. |
 | Prebuild version file | Leave it. Nothing reads it when the server code is reverted. | None. |

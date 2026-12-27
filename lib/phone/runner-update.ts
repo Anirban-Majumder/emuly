@@ -138,6 +138,8 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
 
   // Preserve the host update rules even when only the runner version changed.
   const newerImage = "(?1 IS NOT NULL AND coalesce(image_version, 0) < ?1)";
+  // To limit Turso writes and keep the notice from flickering, even a change across 3 GB
+  // can wait for the next refresh after 10 minutes if the difference is at most 256 MB.
   const saveDisk = `(?2 IS NOT NULL AND (${newerImage} OR disk_free_mb IS NULL OR abs(disk_free_mb - ?2) > 256
     OR disk_checked_at IS NULL OR disk_checked_at < ?6))`;
 

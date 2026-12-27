@@ -326,6 +326,28 @@ test("poller flushes endpoints without phones and prevents overlapping ticks", a
   } finally { await f.close(); }
 });
 
+test("direct deletion queues one phone.deleted webhook only after GitHub accepts it", async () => {
+  const f = fixture();
+  try {
+    const hook = await f.service().create(1, { url: "https://receiver.example", events: ["phone.deleted"] });
+    f.database.prepare(`INSERT INTO phones (id, user_id, codespace_name, repo_full_name, machine, state, created_at)
+      VALUES ('phone-blue-fox', 1, 'owned-space', 'fixture/template', 'fixture-machine', 'stopped', '2026-11-01')`).run();
+    let status = 403;
+    const github = createGitHubClient({ database: f.asyncDatabase, accessToken: async () => "synthetic-token",
+      fetch: async () => new Response(null, { status }) });
+    const service = createPhoneService({ database: f.asyncDatabase, github, encrypt: f.encrypt, clock: f.clock });
+    const deliveries = () => f.database.prepare("SELECT body FROM webhook_deliveries WHERE webhook_id = ?").all(hook.id);
+    await assert.rejects(service.remove(1, "phone-blue-fox"));
+    assert.equal(deliveries().length, 0);
+    status = 202;
+    f.advance(60_000);
+    await service.remove(1, "phone-blue-fox");
+    assert.deepEqual(deliveries().map(row => JSON.parse(String(row.body)).data), [
+      { phone: { id: "phone-blue-fox", name: "owned-space", machine: "fixture-machine", state: "deleted" }, reason: "user" },
+    ]);
+  } finally { await f.close(); }
+});
+
 test("phone operations enqueue actual lifecycle events once, preserving stop reasons and GitHub failure messages", async () => {
   const f = fixture();
   try {
