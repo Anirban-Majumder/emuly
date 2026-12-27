@@ -59,6 +59,7 @@ Run one test file: `node --expose-gc --conditions=react-server --test --experime
 
 ## Rules
 
+- **Worktrees:** use Worktrunk (`git-wt` on Windows where `wt` is Windows Terminal, `wt` on macOS/Linux) instead of raw `git worktree` commands. Create a worktree with `git-wt switch --create <branch>` (or `wt switch --create <branch>`), which runs `.config/wt.toml` to copy `.env` and `.env.local` (from `.worktreeinclude`) and run `pnpm install`. Clean up finished worktrees with `git-wt remove` (or `git-wt merge`). Keep worktree paths short on Windows so `node_modules/.pnpm` stays under the 260-character limit.
 - Before you push, run `pnpm lint`, `pnpm test` and `pnpm build`. The pre-push hook (`.githooks/pre-push`, on after `pnpm install`) runs lint and test for you.
 - Production is Vercel `bom1` with a Turso database in `aws-ap-south-1`. Pushes to `main` deploy.
 - **Scheduler:** the OCI VM updates itself. The timers `emuly-scheduler-update@main` and `@dev` check every 3 min. After Vercel reports a successful deploy of the branch tip, they install that commit into `emuly-scheduler` (main) or `emuly-scheduler-beta` (dev). Do not deploy by hand. Check with `ssh oci-vm journalctl --user -u emuly-scheduler-update@main -n 5`. Manual steps, for a broken timer only: `deploy/vm/SCHEDULER.md` ("Update").

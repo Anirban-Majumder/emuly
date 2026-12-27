@@ -1,0 +1,3 @@
+# Gitignored local files copied to new worktrees by Worktrunk (`step copy-ignored`)
+.env
+.env.local
