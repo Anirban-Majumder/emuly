@@ -7,7 +7,7 @@ The API and settings screen share validation and ownership checks. See
 
 ## Delivery contract
 
-All domain events pass through `emitEvent` in `lib/events.ts`. Each event receives
+All domain events pass through `emitEvent` in `lib/data/events.ts`. Each event receives
 one stable `evt_` ID. SQLite atomically fans it out to enabled endpoints subscribed
 to that event. A test event targets only the chosen endpoint. A resend creates
 a new delivery ID but preserves the event ID and exact JSON body.
