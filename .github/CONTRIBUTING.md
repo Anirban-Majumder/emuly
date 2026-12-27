@@ -2,6 +2,12 @@
 
 Thank you for your help. Issues and pull requests are welcome.
 
+AI-assisted contributions are welcome. You are responsible for understanding the
+changes, checking the results and explaining what you submit.
+
+Only PRs opened by the GitHub account `codewarnab` are exempt from the contributor
+review workflow below. Project checks, security and code rules still apply to everyone.
+
 ## Report a bug or ask for a feature
 
 Open an [issue](https://github.com/codewarnab/emuly/issues). Tell us:
@@ -15,7 +21,11 @@ Do not report security problems in a public issue. Open a private
 
 ## Set up the project
 
-You need Node 26, pnpm and your own GitHub OAuth App.
+Use Node 26 and pnpm. For local fixture tests, start with `pnpm install`.
+For a trial on an Emuly phone, follow [Self-host Option B](../docs/SELF-HOST.md#option-b-local-without-docker).
+It uses your own GitHub Codespaces hours. Stop the phone after the trial.
+
+To run the development server with GitHub sign-in, use your own GitHub OAuth App.
 
 ```sh
 pnpm install
@@ -26,12 +36,10 @@ pnpm dev                     # http://localhost:4321
 
 OAuth App: callback `http://localhost:4321/auth/callback`, expiring user tokens on, device flow off.
 
-Checks: `pnpm lint`, `pnpm test`, `pnpm build`.
-
 ### API
 
 - `GET /v1/usage`: remaining phone hours and storage.
-- `POST /v1/phones`: create a phone. Optional body `{ "machine": "<name>", "idle_timeout_min": 30 }`.
+- `POST /v1/phones` creates a phone. The [accepted fields](../lib/phone/phone-api.ts) are optional. Example body `{"idle_timeout_min":30,"device_preset":"generic","play_store":false}`.
 - `POST /v1/webhooks`: register a webhook. See [docs/WEBHOOKS.md](../docs/WEBHOOKS.md).
 
 ### Key rotation
@@ -40,20 +48,18 @@ Checks: `pnpm lint`, `pnpm test`, `pnpm build`.
 2. Run `pnpm db:rotate-key`.
 3. At 0 failures, remove `EMULY_TOKEN_KEY_OLD` and deploy again.
 
-## Make a change
+## Contributor review workflow
 
-1. Fork the repository and create a branch from `main`.
-2. Keep each pull request small and about one topic.
-3. Add or update tests in `lib/**/*.test.ts` when you change behavior.
-4. Run the checks:
+1. **Before editing**, read [AGENTS.md](../AGENTS.md), the entire linked issue and its evidence requirements. Check the relevant code and existing tests. Plan how to verify each requirement.
+2. **Make one focused change.** Fork the repository and branch from `main`. Capture a baseline before changing behavior. Add or update tests in `lib/**/*.test.ts` when behavior changes.
+3. **Verify the result.** Run `pnpm lint`, `pnpm test` and `pnpm build`. Follow the [verification guide](../docs/contributor-verification.md) for the checks specific to your issue.
+4. **Get an independent review** from another person or a fresh agent. Address the findings, rerun affected checks and inspect the final diff yourself.
+5. **Request maintainer review** when the work is complete. Link the issue, explain the change and show where each requirement was verified. Include the review findings and list anything untested.
 
-   ```sh
-   pnpm lint
-   pnpm test
-   pnpm build
-   ```
-
-5. Open a pull request. Explain what changed and why.
+**Blocked?** Keep the PR in draft and explain what you tried, what failed and what
+decision you need. If you cannot finish, leave a handover with the remaining tasks
+for another contributor or close the PR. If the issue welcomes evidence alone,
+you can submit those findings separately.
 
 ## Code rules
 
@@ -66,4 +72,4 @@ Checks: `pnpm lint`, `pnpm test`, `pnpm build`.
 
 ## License
 
-By contributing, you agree that your work is licensed under the [MIT License](LICENSE).
+By contributing, you agree that your work is licensed under the [MIT License](../LICENSE).

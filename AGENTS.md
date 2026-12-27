@@ -21,6 +21,17 @@ Judge every change by these rules, in this order:
 3. **Minimal user effort.** Use good defaults and detect what you can, such as the region from the IP. Each extra click, field or setup step needs a strong reason.
 4. **Speed.** Low latency is a feature. Count the network trips (browser → Vercel `bom1` → Turso → codespace) and remove the ones you can. Measure before and after.
 
+## Before requesting a PR review
+
+Only PRs opened by the GitHub account `codewarnab` are exempt from this contributor workflow.
+All other project rules still apply.
+
+1. Before editing, read the [contributing guide](.github/CONTRIBUTING.md), the whole linked issue including its evidence section, and the relevant code and tests.
+2. Map each requirement to a check. Identify existing coverage and capture the current behavior when a comparison is needed.
+3. Keep the diff focused. Trace the affected dashboard, CLI or API entry point through to the runner where applicable. Verify what the caller actually receives.
+4. Follow the [verification guide](docs/contributor-verification.md). Review the final diff against the issue, get an independent review and address its findings.
+5. Keep incomplete work in draft. Request review only when the required evidence is present.
+
 ## Where things are
 
 | Path | What it holds |
