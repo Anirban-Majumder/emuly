@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { createLiveUi } from "../../phone/runner/ui-live.mjs";
 import { createTimeline } from "../../phone/runner/timeline.mjs";
 
@@ -33,41 +33,44 @@ async function record(t: { after: (work: () => Promise<void>) => void }, screens
   return log.page(0, 50, 60_000).events as Row[];
 }
 
-test("a read that the app did not finish gives no removed controls: React to-do in Chrome", async t => {
-  const full = load("todo-full"); // A recording uses a new web page when it stayed equal for 0.7 s: about four reads.
-  const rows = await record(t, [full, full, full, full, load("todo-lost"), load("todo-lost"), full]);
-  assert.deepEqual(rows.map(row => row.kind), ["screen"], "nothing changed on the screen");
-  assert.ok(names(rows[0]!.controls).includes("todos"));
-});
+// These tests mostly wait on real timers and share nothing, so they run side by side.
+describe("captured screens", { concurrency: true }, () => {
+  test("a read that the app did not finish gives no removed controls: React to-do in Chrome", async t => {
+    const full = load("todo-full"); // A recording uses a new web page when it stayed equal for 0.7 s: about four reads.
+    const rows = await record(t, [full, full, full, full, load("todo-lost"), load("todo-lost"), full]);
+    assert.deepEqual(rows.map(row => row.kind), ["screen"], "nothing changed on the screen");
+    assert.ok(names(rows[0]!.controls).includes("todos"));
+  });
 
-test("a read that stops after one key gives no removed keys, and the new result is there: Calculator", async t => {
-  const full = load("calculator"), after = full.replace(/text="0"([^>]*id\/result")/, 'text="7"$1');
-  assert.notEqual(after, full);
-  // Recorded on the same phone: the log lost each key after "4". The nodes that were already fetched stay.
-  const lines = after.split("\n"), last = lines.findIndex(line => line.includes("id/btn_4\""));
-  const cut = lines.filter((line, i) => i <= last || !line.includes("id/btn_")).join("\n").replace("<hierarchy", '<hierarchy lost="true"');
-  const rows = await record(t, [full, cut, after]);
-  assert.deepEqual(rows.map(row => row.kind), ["screen", "change"]);
-  assert.deepEqual([rows[1]!.added, rows[1]!.removed, rows[1]!.updated!.map(item => [item.from, item.value])], [[], [], [["0", "7"]]]);
-});
+  test("a read that stops after one key gives no removed keys, and the new result is there: Calculator", async t => {
+    const full = load("calculator"), after = full.replace(/text="0"([^>]*id\/result")/, 'text="7"$1');
+    assert.notEqual(after, full);
+    // Recorded on the same phone: the log lost each key after "4". The nodes that were already fetched stay.
+    const lines = after.split("\n"), last = lines.findIndex(line => line.includes("id/btn_4\""));
+    const cut = lines.filter((line, i) => i <= last || !line.includes("id/btn_")).join("\n").replace("<hierarchy", '<hierarchy lost="true"');
+    const rows = await record(t, [full, cut, after]);
+    assert.deepEqual(rows.map(row => row.kind), ["screen", "change"]);
+    assert.deepEqual([rows[1]!.added, rows[1]!.removed, rows[1]!.updated!.map(item => [item.from, item.value])], [[], [], [["0", "7"]]]);
+  });
 
-test("a control that really goes away is a removed one, and it is there again when it comes back", async t => {
-  const full = load("calculator"), without = full.split("\n").filter(line => !line.includes("id/btn_9\"")).join("\n");
-  const rows = await record(t, [full, without, full]);
-  assert.deepEqual(rows.slice(1).map(row => [names(row.removed), names(row.added)]), [[["9"], []], [[], ["9"]]]);
-});
+  test("a control that really goes away is a removed one, and it is there again when it comes back", async t => {
+    const full = load("calculator"), without = full.split("\n").filter(line => !line.includes("id/btn_9\"")).join("\n");
+    const rows = await record(t, [full, without, full]);
+    assert.deepEqual(rows.slice(1).map(row => [names(row.removed), names(row.added)]), [[["9"], []], [[], ["9"]]]);
+  });
 
-test("a closed side menu below the page is not in the log, an open one is: Joplin", async t => {
-  const rows = await record(t, [load("joplin-list"), load("joplin-search"), load("joplin-menu")]);
-  const all = rows.map(row => names([...(row.controls ?? []), ...(row.added ?? [])]));
-  assert.ok(all[0]!.includes("4. Tips") && !all[0]!.includes("Notebooks") && !all[0]!.includes("Trash"), String(all[0]));
-  assert.ok(all[1]!.includes("Search") && !all[1]!.includes("Notebooks") && !all[1]!.includes("Trash"), `few texts lie over it here: ${all[1]}`);
-  assert.ok(all.slice(2).flat().includes("Notebooks"), String(all[2]));
-});
+  test("a closed side menu below the page is not in the log, an open one is: Joplin", async t => {
+    const rows = await record(t, [load("joplin-list"), load("joplin-search"), load("joplin-menu")]);
+    const all = rows.map(row => names([...(row.controls ?? []), ...(row.added ?? [])]));
+    assert.ok(all[0]!.includes("4. Tips") && !all[0]!.includes("Notebooks") && !all[0]!.includes("Trash"), String(all[0]));
+    assert.ok(all[1]!.includes("Search") && !all[1]!.includes("Notebooks") && !all[1]!.includes("Trash"), `few texts lie over it here: ${all[1]}`);
+    assert.ok(all.slice(2).flat().includes("Notebooks"), String(all[2]));
+  });
 
-test("a page that the app keeps at a height of 1 px is not in the log: Joplin", async t => {
-  const [row] = await record(t, [load("joplin-note")]);
-  const seen = names(row!.controls);
-  assert.ok(seen.includes("Back") && seen.includes("Web clipper"));
-  assert.ok(!seen.includes("Sidebar") && !seen.includes("Search") && !seen.includes("Sort notes by"), String(seen));
+  test("a page that the app keeps at a height of 1 px is not in the log: Joplin", async t => {
+    const [row] = await record(t, [load("joplin-note")]);
+    const seen = names(row!.controls);
+    assert.ok(seen.includes("Back") && seen.includes("Web clipper"));
+    assert.ok(!seen.includes("Sidebar") && !seen.includes("Search") && !seen.includes("Sort notes by"), String(seen));
+  });
 });

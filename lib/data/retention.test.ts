@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDatabase } from "./database.ts";
+import { openTestDatabase } from "./test-database.ts";
 import { createGitHubClient, type Codespace } from "../github/github.ts";
 import { createPhoneService } from "../phone/phone-mutations.ts";
 import { createPhoneApi } from "../phone/phone-api.ts";
@@ -20,7 +20,7 @@ const DAY = 86_400_000;
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "emuly-retention-"));
   const filename = join(directory, "test.db");
-  const database = openDatabase(filename);
+  const database = openTestDatabase(filename);
   const asyncDatabase = createClient({ url: pathToFileURL(filename).href });
   let time = Date.parse("2026-11-07T00:00:00Z");
   const clock = () => time;

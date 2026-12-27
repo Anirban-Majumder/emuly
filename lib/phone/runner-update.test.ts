@@ -2,7 +2,7 @@ import type { InStatement } from "@libsql/client";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { withLease } from "../data/coordination.ts";
 import { createRunnerUpdater, runnerCurrent, runnerIdle, RUNNER_UPDATE, type RunnerHealth, type UpdatePhone } from "./runner-update.ts";
 
@@ -28,7 +28,7 @@ test("safe time on the runner: no viewer, no link, no work, and no request in th
 
 async function database(phones: [string, string, string | null][]) {
   const client = createClient({ url: ":memory:" });
-  await migrateHosted(client);
+  await migrateForTest(client);
   await client.execute("INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at) VALUES (1, 11, 'a', X'00', 'codespace', '2026-01-01', '2026-01-01')");
   for (const [id, state, android] of phones) await client.execute({ sql: `INSERT INTO phones (id, user_id, codespace_name, repo_full_name,
     machine, state, android_state, created_at, idle_timeout_min, last_activity_at) VALUES (?, 1, ?, 'r/t', 'm', ?, ?, '2026-11-01', 30, ?)`,

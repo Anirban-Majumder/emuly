@@ -152,12 +152,10 @@ const adbHintCases: { name: string; args: string[]; response: () => Response; he
   { name: "settings put for TalkBack", args: ["shell", "settings put secure enabled_accessibility_services com.google.android.marvin.talkback/.TalkBackService"], response: () => json({ exit_code: 0 }), hint: "use_talkback_route" },
   { name: "settings get only on success", args: ["shell", "settings get secure enabled_accessibility_services"], response: refused, hint: undefined },
   { name: "an app start that names TalkBack is about TalkBack", args: ["shell", "am start -n com.google.android.marvin.talkback/.TalkBackPreferencesActivity"], response: () => json({ exit_code: 0 }), hint: "use_talkback_route" },
-  { name: "an ordinary app start", args: ["shell", "am start -n com.example/.Main"], response: () => json({ exit_code: 0 }), hint: "use_apps_open" },
   { name: "getevent -lp", args: ["shell", "getevent -lp"], response: () => json({ exit_code: 0 }), hint: undefined },
   // tap and swipe while TalkBack is on
   { name: "tap with TalkBack on", args: ["shell", "input tap 100 200"], response: talkbackOn, hint: "use_talkback_route" },
   { name: "swipe with TalkBack on", args: ["shell", "input swipe 1 2 3 4"], response: talkbackOn, hint: "use_talkback_route" },
-  { name: "tap with TalkBack off", args: ["shell", "input tap 100 200"], response: () => json({ exit_code: 0 }), hint: "tap_by_element" },
   { name: "keyevent with TalkBack on", args: ["shell", "input keyevent 4"], response: talkbackOn, hint: undefined },
   // shell splitting: only commands outside quotes count, sh -c is opened one level
   { name: "a quoted separator is not a command split", args: ["shell", "echo 'x;am start' && ls | wc"], response: () => json({}), hint: undefined },

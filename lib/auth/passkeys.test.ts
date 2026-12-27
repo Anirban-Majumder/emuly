@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import {
   CHALLENGE_MAX_AGE, consumeChallenge, deletePasskey, findPasskey, insertPasskey, listPasskeys, passkeyName,
   passkeyRelyingParty, passkeySignInBlock, recordPasskeyUse, storeChallenge,
@@ -12,7 +12,7 @@ const NOW = Date.parse("2026-12-12T10:00:00Z");
 
 async function database() {
   const db = createClient({ url: "file::memory:" });
-  await migrateHosted(db);
+  await migrateForTest(db);
   for (const id of [1, 2]) await db.execute({ sql: `INSERT INTO users
     (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at, refresh_expires_at)
     VALUES (?, ?, 'fixture', ?, 'codespace', '2026-11-01', '2026-11-01', '2027-05-01T00:00:00Z')`, args: [id, id, Buffer.from("x")] });

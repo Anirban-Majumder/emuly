@@ -137,13 +137,37 @@ after every test run, even when tests fail.
   A job over budget fails, and we fix the cause, never the limit.
 - Print the 10 slowest tests in the CI log on every run.
 
+### Phase 6: test purge and faster fixtures (27 Dec 2026) — DONE
+
+Why: the suite grew to 1,138 tests and the CI test step to 38 s (p50 of 29 runs). 160 test files start 160 processes.
+
+What we measured first:
+- 10 full runs on Linux and 3 on Windows: no flaky test.
+- 13 failed CI runs in 30 days. 8 were `shellcheck` and 5 never started (GitHub reports a workflow file problem). None came from a test.
+- 86 of the tests that exist now failed at least once in a local agent run. In 39 tests the failure was a real mistake.
+
+Done:
+- Every test was read and marked keep, trim or delete. 6 tests went away: 4 tests and 2 table rows. 5 more lost a
+  check that could not fail or only repeated a constant. The rest protects something, so a larger purge would remove cover.
+- `lib/data/test-database.ts`: the suite ran all migrations about 270 times, 20 to 40 ms each. Now the first
+  test in a file runs them and the others copy the result. Use it in each new test that needs a database.
+- `--test-concurrency=8`. Node uses CPUs - 1, so 3 on a GitHub runner, and many tests wait on timers, not on the CPU.
+- The recording timeline tests run side by side. They ran alone at the end of the suite, with an idle CPU.
+- `poller` and `webhooks` tests pass an unref'd `sleep`. A stop watch held each process for 3 s after its last test.
+- `every runner file parses` uses one process, not one for each file.
+- CI splits the test files over 3 runners (`--test-shard`). Before that, 3 CI runs took 52, 60 and 62 s, against a
+  p50 of 61 s: the test step was faster (25 to 32 s), but one runner stayed limited by its CPU.
+
+Tried and not kept: `"type": "module"` in `package.json` (Node parses each `.ts` file twice without it). It saves 1 s
+of 26 s and changes how the production server loads files.
+
 ## 3. Not now, and why
 
 | Idea | Why not now |
 |---|---|
 | `node --test` → `bun test` | Bun's `node:test` mocks are incomplete. 107 test files use `node:test`. After Phase 1 the gain is small. |
 | Blacksmith or other paid runners | Waiting is already 3 s. The repo is public, so GitHub runners cost nothing. |
-| Shards, or running only the tests the diff reaches | Not needed when the whole suite takes about 15 s. Revisit if it grows past 30 s. |
+| Running only the tests the diff reaches | Not needed: the suite is split over 3 runners since Phase 6. |
 | Skipping the TypeScript check in `next build` | Pushes go straight to `main`, so CI is not required before deploy. Skipping it would check less. Revisit with a merge queue or required checks. |
 | eslint, prettier, esbuild, tsx, nodemon, ioredis, pg, mysql2, better-sqlite3, aws-sdk, sharp, dotenv → bun | Not used in this repo. It uses Next, `@libsql/client` and plain `node`. |
 | Adding a linter or formatter (oxlint, `bun lint`, `bun fmt`) | Would check more, which is allowed, but it's new work, not a speed fix. A separate decision. |
