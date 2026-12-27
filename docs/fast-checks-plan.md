@@ -143,13 +143,13 @@ Why: the suite grew to 1,138 tests and the CI test step to 38 s (p50 of 29 runs)
 
 What we measured first:
 - 10 full runs on Linux and 3 on Windows: no flaky test.
-- 13 failed CI runs in 30 days. 8 were `shellcheck` and 5 had a broken workflow file. None came from a test.
+- 13 failed CI runs in 30 days. 8 were `shellcheck` and 5 never started (GitHub reports a workflow file problem). None came from a test.
 - 86 of the tests that exist now failed at least once in a local agent run. In 39 tests the failure was a real mistake.
 
 Done:
 - Every test was read and marked keep, trim or delete. 6 tests went away: 4 tests and 2 table rows. 5 more lost a
   check that could not fail or only repeated a constant. The rest protects something, so a larger purge would remove cover.
-- `lib/data/test-database.ts`: the suite ran all migrations more than 300 times, 20 to 40 ms each. Now the first
+- `lib/data/test-database.ts`: the suite ran all migrations about 270 times, 20 to 40 ms each. Now the first
   test in a file runs them and the others copy the result. Use it in each new test that needs a database.
 - `--test-concurrency=8`. Node uses CPUs - 1, so 3 on a GitHub runner, and many tests wait on timers, not on the CPU.
 - The recording timeline tests run side by side. They ran alone at the end of the suite, with an idle CPU.
