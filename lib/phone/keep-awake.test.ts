@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { awakeDue, createKeepAwake } from "./keep-awake.ts";
 
 const MIN = 60_000;
@@ -40,7 +40,7 @@ test("no start time known: ping at once, the safe choice", () => {
 /** A database with one running phone, and a minute-by-minute scheduler run. */
 async function world({ idleMin = 15, provider = 240 as number | null, kept = false } = {}) {
   const database = createClient({ url: "file::memory:" });
-  await migrateHosted(database);
+  await migrateForTest(database);
   await database.executeMultiple(`
     INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)
       VALUES (1, 11, 'synthetic-user', X'00', 'codespace', '2026-01-01', '2026-01-01');

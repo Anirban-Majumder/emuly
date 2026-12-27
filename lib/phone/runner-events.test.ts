@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { handleRunnerEvent, runnerEventKey, runnerEventsFile, runnerEventsUrl } from "./runner-events.ts";
 import { finishBoot } from "./boot-finish.ts";
 import { createEvents, parseEventsFile, signEvent } from "../../phone/runner/events.mjs";
@@ -16,7 +16,7 @@ const NOW = Date.parse("2026-11-20T15:01:30.000Z");
 
 async function database(androidState = "booting", attempt = ATTEMPT) {
   const client = createClient({ url: ":memory:" });
-  await migrateHosted(client);
+  await migrateForTest(client);
   await client.execute("INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at) VALUES (1, 11, 'a', X'00', 'codespace', '2026-01-01', '2026-01-01')");
   await client.execute({ sql: `INSERT INTO phones (id, user_id, codespace_name, repo_full_name, machine, state, android_state, android_started_at,
     created_at, idle_timeout_min) VALUES ('p1', 1, 'space-a', 'r/t', 'm', 'running', ?, ?, '2026-11-01', 30)`, args: [androidState, attempt] });

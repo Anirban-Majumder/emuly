@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { apiUsageReport, createApiUsage, serverCliHash } from "./api-usage.ts";
 import { skillVersion } from "../agent-runbook.ts";
 
@@ -9,7 +9,7 @@ const PHONE = "phone-private-otter", KEY = "Bearer emk_private_secret";
 
 async function fixture() {
   const database = createClient({ url: "file::memory:" });
-  await migrateHosted(database);
+  await migrateForTest(database);
   return { database, usage: createApiUsage(() => database) };
 }
 

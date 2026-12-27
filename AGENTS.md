@@ -71,6 +71,7 @@ Run one test file: `node --expose-gc --conditions=react-server --test --experime
   ```
   Delete both files after. Check with `turso db shell emuly "SELECT max(version) FROM schema_migrations"`.
 - Foreign keys can be off on a Turso connection. Code that deletes rows must delete child rows itself (see `lib/data/purge-deleted-phones.ts`). Phones are soft-deleted (`state = 'deleted'`).
+- A test that needs a database uses `migrateForTest` or `openTestDatabase` from `lib/data/test-database.ts`. They copy a migrated schema, so each test does not run every migration again.
 - Files that `node --test` loads must use relative imports with `.ts` extensions. The `@/` alias works only in Next.
 - **Runner:** when you change `phone/runner/`, raise `RUNNER_VERSION` in `phone/runner/contracts.mjs` (the server and the runner both read it there). For a scrcpy upgrade, change `SCRCPY_VERSION` in `phone/runner/scrcpy-protocol.mjs` and the release and SHA in `phone/scripts/setup.sh`. After a change in `phone/ui-reader/UiReader.java`, run `phone/ui-reader/build.sh` (Linux, with `javac` and the Android SDK).
 - **Skill:** when you change `content/skills/` or `content/agent/`, raise `AGENT_RUNBOOK_VERSION` in `lib/agent-runbook.ts`.

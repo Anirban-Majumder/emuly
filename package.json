@@ -14,7 +14,7 @@
     "lint": "node node_modules/typescript7/bin/tsc --noEmit && oxlint --type-aware",
     "lint:fix": "oxlint --type-aware --fix",
     "lint:ts5": "node node_modules/typescript/bin/tsc --noEmit",
-    "test": "node --expose-gc --conditions=react-server --test --test-timeout=5000 --experimental-strip-types \"lib/**/*.test.ts\"",
+    "test": "node --expose-gc --conditions=react-server --test --test-timeout=5000 --test-concurrency=8 --experimental-strip-types \"lib/**/*.test.ts\"",
     "emuly": "node bin/emuly.mjs",
     "indexnow": "node scripts/indexnow.mjs",
     "db:migrate": "node --experimental-strip-types scripts/migrate-database.ts",

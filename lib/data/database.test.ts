@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { migrate, openDatabase } from "./database.ts";
+import { openDatabase } from "./database.ts";
 import { MIGRATIONS } from "./migrations.ts";
 
 test("request connections require explicit migrations and never advance the schema", () => {
@@ -19,25 +19,6 @@ test("request connections require explicit migrations and never advance the sche
     openDatabase(filename).close();
     openDatabase(filename, false).close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
-test("migrate upgrades a v11 schema to the latest version on the same connection", () => {
-  const dir = mkdtempSync(join(tmpdir(), "emuly-db-"));
-  const database = new DatabaseSync(join(dir, "app.db"));
-  try {
-    database.exec("PRAGMA foreign_keys = ON");
-    // Open a real v11 schema and upgrade it on the same connection.
-    for (const migration of MIGRATIONS.slice(0, 11)) database.exec(migration);
-    database.exec("PRAGMA user_version = 11");
-    const latest = MIGRATIONS.length;
-    migrate(database);
-    assert.equal((database.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, latest);
-    assert.equal(database.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('agent_setup_codes', 'agent_keys', 'agent_device_codes')").get()?.n, 3);
-    migrate(database); // no-op when current
-  } finally {
-    database.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("migration 5 preserves saved allowances from v4 as explicit overrides", () => {

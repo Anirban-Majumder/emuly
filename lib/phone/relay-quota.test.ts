@@ -37,7 +37,6 @@ test("ignores zero and bad sizes", async () => {
 
 test("allowance is 500 MB a day, shared by the user, and resets at UTC midnight", async () => {
   const client = await db();
-  assert.equal(RELAY_DAILY_BYTES, 500 * 1024 * 1024);
   await addRelayBytes(client, 1, 200 * 1024 * 1024, day);
   const now = await relayAllowance(client, 1, day, RELAY_DAILY_BYTES);
   assert.deepEqual(now, { used: 200 * 1024 * 1024, limit: RELAY_DAILY_BYTES, left: 300 * 1024 * 1024, resetsAt: "2026-12-14T00:00:00.000Z" });

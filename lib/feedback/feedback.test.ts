@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { RateLimitError } from "../data/rate-limit.ts";
 import { FEEDBACK_DAILY_LIMIT, parseFeedback, redactFeedback, saveFeedback } from "./feedback.ts";
 
@@ -9,7 +9,7 @@ const NOW = Date.parse("2026-12-24T12:00:00Z");
 
 async function fixture() {
   const client = createClient({ url: "file::memory:" });
-  await migrateHosted(client);
+  await migrateForTest(client);
   await client.execute(`INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at) VALUES
     (1, 11, 'user-a', X'00', 'codespace', '2026-01-01', '2026-01-01'), (2, 12, 'user-b', X'00', 'codespace', '2026-01-01', '2026-01-01')`);
   return client;

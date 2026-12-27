@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient, type DatabaseQueries } from "../data/async-database.ts";
-import { migrateHosted } from "../data/hosted-migrations.ts";
+import { migrateForTest } from "../data/test-database.ts";
 import { eventStream, HEARTBEAT } from "../shared/event-stream.ts";
 import { LOW_DISK_GB } from "../shared/phone-images.ts";
 import { STORAGE_FRESH_MS } from "./storage-state.ts";
@@ -12,7 +12,7 @@ const session = { id: "test-session", userId: 1, expiresAt: "9999-01-01T00:00:00
 async function fixture(t: { after(callback: () => void): void }) {
   const database = createClient({ url: "file::memory:" });
   t.after(() => database.close());
-  await migrateHosted(database);
+  await migrateForTest(database);
   await database.executeMultiple(`
     PRAGMA foreign_keys = ON;
     INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at)

@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import { createClient } from "./data/async-database.ts";
-import { openDatabase } from "./data/database.ts";
+import { openTestDatabase } from "./data/test-database.ts";
 import { createGhTokenSource, selfHostTokenKey, selfHostUser } from "./selfhost.ts";
 
 const identity = { login: "octocat", id: 583231, name: "The Octocat", avatarUrl: "https://avatars.githubusercontent.com/u/583231" };
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "emuly-selfhost-"));
-  const database = openDatabase(join(directory, "test.db"));
+  const database = openTestDatabase(join(directory, "test.db"));
   const client = createClient({ url: pathToFileURL(join(directory, "test.db")).href });
   return {
     directory, database, client,
