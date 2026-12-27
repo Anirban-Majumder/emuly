@@ -37,8 +37,9 @@ only when `EMULY_BASE_URL` itself has the hostname `localhost`.
 GitHub `Available` alone keeps the phone in `booting`; `phone.ready` is emitted
 only after runner setup confirms the phone is running (`lib/phone/phone-mutations.ts`).
 
-The current delete UI remains unavailable. Reconciliation emits `phone.deleted`
-when GitHub reports deletion; M4 does not add destructive phone controls.
+Phone deletion is available in the UI and API (`lib/phone/delete-phone.ts`).
+`phone.deleted` is emitted both on direct deletion and when reconciliation sees
+deletion on GitHub.
 GitHub does not distinguish an external manual stop from idle timeout in the
 fields currently read. Those stops use `reason: "github"`. Stops requested through
 Emuly preserve `user`, `hours_budget`, or `retention` until shutdown confirms.
