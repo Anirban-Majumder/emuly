@@ -1,0 +1,19 @@
+name: Emuly review event
+run-name: Review PR ${{ github.event.pull_request.number }}
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+# Fork review events have a read-only token. Signal the default-branch
+# workflow without checking out code, handling secrets or passing artifacts.
+permissions: {}
+jobs:
+  notify:
+    if: >-
+      github.event.review.user.login == 'codewarnab' &&
+      github.event.pull_request.user.login != 'codewarnab' &&
+      github.event.review.state != 'commented'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Refresh review labels"

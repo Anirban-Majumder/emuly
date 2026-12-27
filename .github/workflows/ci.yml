@@ -30,6 +30,7 @@ jobs:
       # tsc needs the global route types (RouteContext, LayoutProps) that Next.js generates.
       - run: pnpm exec next typegen
       - run: pnpm lint
+      - run: node --test scripts/pr-intake.test.mjs
 
   # Three runners share the test files. One runner is limited by its CPU (docs/fast-checks-plan.md, Phase 6).
   test:
