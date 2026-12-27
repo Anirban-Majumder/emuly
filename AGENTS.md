@@ -29,8 +29,8 @@ All other project rules still apply.
 1. Before editing, read the [contributing guide](.github/CONTRIBUTING.md), the whole linked issue including its evidence section, and the relevant code and tests.
 2. Map each requirement to a check. Identify existing coverage and capture the current behavior when a comparison is needed.
 3. Keep the diff focused. Trace the affected dashboard, CLI or API entry point through to the runner where applicable. Verify what the caller actually receives.
-4. Follow the [verification guide](docs/contributor-verification.md). Review the final diff against the issue, get an independent review and address its findings.
-5. Keep incomplete work in draft. Request review only when the required evidence is present.
+4. Follow the [independent review table](docs/contributor-verification.md#independent-reviews). For each required pass, give a fresh reviewer the matching prompt, the original issue and the final diff without your conclusions. Run passes in parallel where supported. Resolve findings and repeat affected reviews after material changes.
+5. End the PR with [Not tested](docs/contributor-verification.md#not-tested). Keep missing mandatory evidence in draft unless the issue accepts a documented limitation or the maintainer explicitly waives it.
 
 ## Where things are
 
@@ -89,7 +89,7 @@ Run one test file: `node --expose-gc --conditions=react-server --test --experime
 - **Skill:** when you change `content/skills/` or `content/agent/`, raise `AGENT_RUNBOOK_VERSION` in `lib/agent-runbook.ts`.
 - Never log tokens, secrets, OAuth codes or user IPs. Encrypt new secret columns with `seal` from `lib/auth/crypto.ts` and add them to `lib/auth/reencrypt.ts`.
 - Ask GitHub for no OAuth scope beyond `codespace`.
-- **PR images and videos:** put them only in the `pr-assets` branch, in a folder `pr<number>/` (for example `pr66/demo.gif`). Never make a new branch for assets. Never commit them to `dev` or `main`. Link them as `https://raw.githubusercontent.com/codewarnab/emuly/pr-assets/pr<number>/<file>`.
+- **PR images and videos:** use only `pr-assets` in a folder `pr<number>/` (for example `pr66/demo.gif`). Never create per-PR branches for media or commit it to implementation branches, `dev` or `main`. Follow the [media instructions for direct and fork contributions](docs/contributor-verification.md#screenshots-and-recordings).
 - **UI design choices: dev switch.** When the user must choose between designs, or check a UI state that is hard to reach, do not ask in words. Build each option and add a floating dev bar to switch between them:
   - Each option or state is a query parameter (for example `?appsDemo=off|empty|apps`). The page reads it only when `process.env.NODE_ENV === "development"`, so production never sees it.
   - The bar is a small client component fixed at the bottom of the screen, with a dashed amber border. It uses `router.replace` with `scroll: false`.

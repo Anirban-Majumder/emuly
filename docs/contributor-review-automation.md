@@ -38,35 +38,35 @@ Only PRs opened by the GitHub account `codewarnab` are exempt from the contribut
 
 ### 1.2 Define what counts as evidence
 
-- [ ] Distinguish fixture tests from live trials. For Emuly phone tests, link [Self-host Option B](SELF-HOST.md#option-b-local-without-docker), explain that an Emuly emulator is sufficient, disclose Codespaces usage and stop test phones afterwards.
-- [ ] Follow the issue's requested commands, sample sizes, environments, screenshots and before/after comparisons. Report exact failures and distinguish newly introduced failures from baseline failures under matching conditions.
-- [ ] Where requested, deliberately break one behaviour, record the failing test, revert the deliberate break and rerun the test.
-- [ ] Put findings in the issue's requested `docs/evidence/<number>-<slug>.md` path and separate first commit when specified. Keep evidence-only PRs eligible where allowed.
-- [ ] Reconcile older issue instructions about media with the repository's `pr-assets` policy. Document a workable upload route for fork authors who cannot push to that branch. Keep media out of implementation branches.
-- [ ] Redact secrets, personal data and Codespace names from logs and media. Never invent results.
-- [ ] End the PR description with **Not tested**. Say what was skipped, why, what was tried and whether it blocks review. Use “None” when everything applicable was verified.
-- [ ] Keep missing mandatory evidence visible until supplied or explicitly waived. Respect issues that allow a documented limitation. A genuine blocker can go to the maintainer for a decision.
+- [x] Distinguish fixture tests from live trials. For Emuly phone tests, link [Self-host Option B](SELF-HOST.md#option-b-local-without-docker), explain that an Emuly emulator is sufficient, disclose Codespaces usage and stop test phones afterwards.
+- [x] Follow the issue's requested commands, sample sizes, environments, screenshots and before/after comparisons. Report exact failures and distinguish newly introduced failures from baseline failures under matching conditions.
+- [x] Where requested, deliberately break one behaviour, record the failing test, revert the deliberate break and rerun the test.
+- [x] Put findings in the issue's requested `docs/evidence/<number>-<slug>.md` path and separate first commit when specified. Keep evidence-only PRs eligible where allowed.
+- [x] Reconcile older issue instructions about media with the repository's `pr-assets` policy. Document a workable upload route for fork authors who cannot push to that branch. Keep media out of implementation branches.
+- [x] Redact secrets, personal data and Codespace names from logs and media. Never invent results.
+- [x] End the PR description with **Not tested**. Say what was skipped, why, what was tried and whether it blocks review. Use “None” when everything applicable was verified.
+- [x] Keep missing mandatory evidence visible until supplied or explicitly waived. Respect issues that allow a documented limitation. A genuine blocker can go to the maintainer for a decision.
 
 ### 1.3 Add independent review prompts
 
-Create reusable files under `.github/review-prompts/`. For substantial AI-assisted changes, propose three independent passes. Add the last two for large or cross-cutting work. Accept an equivalent independent human review. Keep trivial corrections lightweight.
+Use the [independent review table](contributor-verification.md#independent-reviews) to select the required prompts. Production behavior changes require integration review. Large, cross-layer or security-sensitive changes require all five passes.
 
-- [ ] `issue-compliance.md` — Which requirement lacks implementation, a test or evidence?
-- [ ] `correctness.md` — What breaks at boundaries, on older clients or across permission checks?
-- [ ] `verification.md` — Which test could pass with a broken implementation? What evidence cannot be reproduced?
-- [ ] `simplicity.md` — What unrelated edits, abstractions or duplicate logic can be removed?
-- [ ] `integration.md` — Can a real caller reach the change through the dashboard, CLI, API and runner where relevant?
+- [x] `issue-compliance.md` — Which requirement lacks implementation, a test or evidence?
+- [x] `correctness.md` — What breaks at boundaries, on older clients or across permission checks?
+- [x] `verification.md` — Which test could pass with a broken implementation? What evidence cannot be reproduced?
+- [x] `simplicity.md` — What unrelated edits, abstractions or duplicate logic can be removed?
+- [x] `integration.md` — Can a real caller reach the change through the dashboard, CLI, API and runner where relevant?
 
-- [ ] Give each fresh reviewer the original issue and final diff without the implementer's conclusions. Ask for file references, impact and a reproducer where possible.
-- [ ] Record accepted and rejected findings and reasons. Fix accepted issues, rerun affected checks and repeat relevant reviews after material changes.
-- [ ] Keep independent reviews separate from user-behaviour experiments. Three code reviews cannot replace a five-versus-five trial requested by an issue.
-- [ ] Disclose unavailable reviewers honestly. Do not count an agent reviewing its own work as an independent pass.
+- [x] Give each fresh reviewer the original issue and final diff without the implementer's conclusions. Ask for file references, impact and a reproducer where possible.
+- [x] Record accepted and rejected findings and reasons. Fix accepted issues, rerun affected checks and repeat relevant reviews after material changes.
+- [x] Keep independent reviews separate from user-behaviour experiments. Three code reviews cannot replace a five-versus-five trial requested by an issue.
+- [x] Disclose unavailable reviewers honestly. Do not count an agent reviewing its own work as an independent pass.
 
 ### 1.4 Add templates
 
-- [ ] Add `.github/PULL_REQUEST_TEMPLATE.md` using the draft below. Allow lightweight sections for docs-only and evidence-only work.
-- [ ] Add issue forms under `.github/ISSUE_TEMPLATE/` with scope, acceptance criteria, evidence requirements, permitted exceptions, cost and cleanup instructions.
-- [ ] Explain how to link multiple issues and how to submit a small unlinked fix. Evidence-only PRs should use “Refs” where merging would leave implementation work open.
+- [x] Add `.github/PULL_REQUEST_TEMPLATE.md` using the draft below. Allow lightweight sections for docs-only and evidence-only work.
+- [x] Add issue forms under `.github/ISSUE_TEMPLATE/` with scope, acceptance criteria, evidence requirements, permitted exceptions, cost and cleanup instructions.
+- [x] Explain how to link multiple issues and how to submit a small unlinked fix. Evidence-only PRs should use “Refs” where merging would leave implementation work open.
 
 ~~~markdown
 ## Related issue
@@ -273,7 +273,7 @@ References for implementation include [GitHub workflow events](https://docs.gith
 
 ## Decisions before rollout
 
-- [ ] Agree which changes qualify for lightweight review and when three independent passes are required.
-- [ ] Choose a supported media submission path for external contributors.
+- [x] Define review requirements by change type in the verification guide.
+- [x] Use a fork-to-upstream `pr-assets` PR for external contributors.
 - [ ] Decide which checks should block merging after the reporting period.
 - [ ] Decide whether to enable paid reviews or automatic closure. Leave both off until approved.

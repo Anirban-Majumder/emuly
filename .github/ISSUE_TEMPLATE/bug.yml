@@ -1,0 +1,35 @@
+name: Bug report
+description: Report something that went wrong in Emuly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security vulnerabilities [privately](https://github.com/codewarnab/emuly/security/advisories/new).
+        Remove secrets, personal data and Codespace names. You do not need to start a phone to file a report.
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Where did this happen? Include the page, command or API request and the steps you took.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the exact error and relevant browser, CLI or runner version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened?
+      description: What result would show that the problem is fixed?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Supporting evidence
+      description: Add redacted logs or links to existing evidence if available.

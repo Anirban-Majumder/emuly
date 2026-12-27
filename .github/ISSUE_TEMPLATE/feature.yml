@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an improvement and explain who it helps.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the current workflow and where you get stuck. Omit private information.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Proposed change
+      description: What should change in the dashboard, CLI, API or another part of Emuly?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would you know it works?
+      description: Give an example input and expected result, or describe what you would see.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What have you tried, and what limitations remain?

@@ -53,13 +53,22 @@ OAuth App: callback `http://localhost:4321/auth/callback`, expiring user tokens 
 1. **Before editing**, read [AGENTS.md](../AGENTS.md), the entire linked issue and its evidence requirements. Check the relevant code and existing tests. Plan how to verify each requirement.
 2. **Make one focused change.** Fork the repository and branch from `main`. Capture a baseline before changing behavior. Add or update tests in `lib/**/*.test.ts` when behavior changes.
 3. **Verify the result.** Run `pnpm lint`, `pnpm test` and `pnpm build`. Follow the [verification guide](../docs/contributor-verification.md) for the checks specific to your issue.
-4. **Get an independent review** from another person or a fresh agent. Address the findings, rerun affected checks and inspect the final diff yourself.
-5. **Request maintainer review** when the work is complete. Link the issue, explain the change and show where each requirement was verified. Include the review findings and list anything untested.
+4. **Choose the [independent reviews](../docs/contributor-verification.md#independent-reviews) for your change.** Use fresh agents or independent human reviewers. Address findings, rerun affected checks and inspect the final diff yourself.
+5. **Request maintainer review** when the work is complete. Link the issue, explain the change and show where each requirement was verified. Include review findings, link any [screenshots or recordings](../docs/contributor-verification.md#screenshots-and-recordings) and end with [Not tested](../docs/contributor-verification.md#not-tested).
 
 **Blocked?** Keep the PR in draft and explain what you tried, what failed and what
 decision you need. If you cannot finish, leave a handover with the remaining tasks
 for another contributor or close the PR. If the issue welcomes evidence alone,
 you can submit those findings separately.
+
+### Link the work
+
+- For each issue the PR completes, repeat the closing keyword, for example `Fixes #123, Fixes #456`. Map the checks to each issue separately.
+- For partial or evidence-only work, use `Refs #123` and say what remains open.
+- For a small unlinked fix, remove the issue section and explain the correction and how you checked it. Remove irrelevant template sections. A typo alone needs no phone trial.
+
+When defining a task for contributors, use the **Contributor task** issue form.
+Fill in the evidence section below the marker and state any allowed exceptions.
 
 ## Code rules
 

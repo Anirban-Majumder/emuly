@@ -19,9 +19,56 @@ the API and feature checks to the runner when relevant. Check the response the
 caller sees, including errors. A passing helper test cannot show that the actual
 route calls the helper.
 
-Use fixtures for isolated checks. When the issue requests a phone trial, use an
-Emuly emulator with [Self-host Option B](SELF-HOST.md#option-b-local-without-docker).
-It uses your Codespaces hours. Stop the phone when finished.
+## What counts as evidence
+
+**Fixture tests** use controlled inputs, such as a temporary database or a fake
+server. They can prove which request the CLI sends. They cannot prove that Android
+installed an APK.
+
+**Live trials** exercise the actual service. For a phone trial, an Emuly emulator
+is sufficient. Follow [Self-host Option B](SELF-HOST.md#option-b-local-without-docker).
+This uses your GitHub Codespaces hours. Stop each test phone when finished, even
+if the trial fails.
+
+1. **Match the issue.** Use the requested commands, sample sizes, environments
+   and screenshot dimensions. If it asks for five fresh agents per version,
+   record each agent's result separately. Disclose any deviations.
+2. **Compare like with like.** Run the baseline and your change with the same
+   inputs, environment and timeouts. Record both revisions, commands, exit codes,
+   outputs and exact failures. Call a failure pre-existing only if you reproduced
+   it on the baseline. If you cannot compare, mark the cause unknown.
+3. **Prove the test catches the bug** when requested. Deliberately break one
+   behavior locally, record the failing test name and error, undo only that
+   deliberate change and rerun the same test. Record the final result. Keep
+   the deliberate break out of your commits.
+4. **Save the findings** at the exact path requested by the issue, usually
+   `docs/evidence/<number>-<slug>.md`. When requested, make this file a separate
+   first commit before committing the implementation. If the issue welcomes
+   evidence alone, you can submit just that commit and describe what remains.
+
+Never invent results. Before committing or uploading, redact secrets, personal
+data and Codespace names from commands, logs, screenshots and every video frame.
+
+## Screenshots and recordings
+
+Use the existing [pr-assets branch](https://github.com/codewarnab/emuly/tree/pr-assets)
+even when an older issue says to drag files into the PR. Open a draft first to
+get the implementation PR number. For PR #123, put files in `pr123/`, for example
+`pr123/before.png` and `pr123/after.png`. Keep them off the implementation branch,
+`main` and `dev`.
+
+**If you can push to the upstream branch**, add only the requested files to
+`pr-assets`. Otherwise, use a separate media PR from your fork.
+
+1. In a separate checkout, fetch the upstream `pr-assets` branch and check out
+   that revision. Use the same `pr-assets` branch name on your fork. If your
+   fork only has `main`, copy the upstream `pr-assets` branch to your fork first.
+2. Commit only the redacted files under the implementation PR's folder. Push to
+   your fork's `pr-assets` and open a PR targeting **codewarnab/emuly:pr-assets**.
+   Check the base branch and changed files before submitting.
+3. Link the media PR from the draft so the maintainer can merge the files.
+   After that merge, verify each file opens and link it in the implementation
+   PR using `https://raw.githubusercontent.com/codewarnab/emuly/pr-assets/pr<number>/<file>`.
 
 ## Worked examples
 
@@ -62,16 +109,58 @@ and what it sends. Compare the keys with [CREATE_FIELDS](../lib/phone/phone-api.
 Put the results in the requested evidence file. Use `Refs #150` and identify
 the remaining implementation work so merging the findings leaves the issue open.
 
-## Before requesting review
+## Independent reviews
 
-- Compare the final diff with each issue requirement. Remove unrelated edits.
-- Give another person or a fresh agent the issue and diff without your conclusions.
-  Ask which requirement is missing, which test could pass with broken behavior
-  and whether the real caller can reach the change.
-- Record findings you accepted or rejected and why. Rerun affected tests after
-  fixes. Ask for another look if a fix substantially changes the reviewed code.
-- Link the evidence and report actual check results. Redact secrets, personal
-  data and Codespace names. Never invent a result.
-- End with **Not tested** and explain any gaps. Keep the PR in draft while
-  mandatory work is missing. If blocked, include the exact failure and the
-  decision you need.
+Choose the most demanding row that applies. Include any extra checks the
+issue requests. The `codewarnab` PR exception above still applies.
+
+| Change | Required passes |
+| --- | --- |
+| Typo or formatting only | None |
+| Small documentation correction | Verification |
+| Bug fix, feature, refactor or other substantial change | Issue compliance, correctness and verification |
+| Any production behavior change, even a small fix | Those three plus integration |
+| Large, cross-layer or security-sensitive change | All five |
+
+### Run the reviews
+
+1. Compare the final diff with the issue and remove unrelated changes. Include
+   new files, tests and evidence in the diff reviewers receive.
+2. Give each pass to a fresh agent or an independent human reviewer. Supply the
+   original issue, final diff and one prompt below. Leave out your conclusions
+   and other reviewers' findings. Run passes in parallel where supported.
+3. Ask reviewers to inspect relevant surrounding code and report file and line,
+   impact and a reproducer where possible. Record what they checked even if
+   they found no issues.
+
+| Prompt | Focus |
+| --- | --- |
+| [Issue compliance](../.github/review-prompts/issue-compliance.md) | Missing requirements, tests or evidence |
+| [Correctness](../.github/review-prompts/correctness.md) | Boundaries, compatibility and permissions |
+| [Verification](../.github/review-prompts/verification.md) | Tests that can pass with broken code and results others cannot reproduce |
+| [Simplicity](../.github/review-prompts/simplicity.md) | Unrelated edits, unnecessary abstractions and duplication |
+| [Integration](../.github/review-prompts/integration.md) | Whether real callers reach the change and receive the expected result |
+
+### Report the outcome
+
+In the PR, list each pass, finding, decision and reason. For accepted findings,
+link the fix and rerun affected checks. Explain rejected findings. After a
+material change, repeat the affected passes on the updated diff and record the
+new results. Link the supporting evidence.
+
+Self-review does not count. If a required reviewer is unavailable, disclose
+the missing pass under **Not tested**. Keep review results separate from
+behavior experiments. Three code reviews cannot replace a requested trial
+with five fresh agents on each version.
+
+## Not tested
+
+End the PR description with a **Not tested** section. Write **None** if you
+verified everything applicable. For each gap, state what you skipped, why,
+what you tried and whether it blocks review.
+
+Keep the PR in draft while mandatory evidence is missing. Listing a gap does
+not waive it. If the issue explicitly accepts a documented limitation, cite
+that instruction. Otherwise, ask the maintainer for a decision with the exact
+blocker. Keep the item visible until you supply the evidence or link an
+explicit maintainer waiver.

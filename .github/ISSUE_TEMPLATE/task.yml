@@ -1,0 +1,47 @@
+name: Contributor task
+description: Define a scoped change with acceptance criteria and evidence requirements.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for implementation or investigation work.
+        See the [verification guide](https://github.com/codewarnab/emuly/blob/main/docs/contributor-verification.md).
+  - type: textarea
+    id: scope
+    attributes:
+      label: Problem and scope
+      description: Describe the current behavior, affected callers, starting files and what must stay unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable outcomes and tests. Use one checkbox per requirement.
+      placeholder: "- [ ] An older CLI can still create a phone without optional fields."
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence we need
+      description: Keep the marker. Specify commands, baseline, sample sizes, media, reviews and the evidence file or PR section. State if a separate first commit is required.
+      value: |
+        <!-- evidence-block -->
+    validations:
+      required: true
+  - type: textarea
+    id: exceptions
+    attributes:
+      label: Permitted exceptions
+      description: Which limitations may be documented instead of tested? Is evidence alone welcome? Write None if no exceptions apply.
+    validations:
+      required: true
+  - type: textarea
+    id: resources
+    attributes:
+      label: Setup, cost and cleanup
+      description: Specify fixtures or live trials. For live tests, describe Codespaces usage, stopping phones and removing only test data the contributor created.
+      placeholder: Local fixtures only. No phone, account or Codespaces hours required.
+    validations:
+      required: true
