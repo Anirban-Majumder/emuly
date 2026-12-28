@@ -1,12 +1,8 @@
 import "server-only";
 import { PORTS, runnerHost } from "../../phone/runner/contracts.mjs";
-import { waitForDirectPort } from "./direct-stream.ts";
+import { UPLOAD_PORT_WAIT_MS, waitForDirectPort } from "./direct-stream.ts";
 import { issueUploadTicket, type UploadFile } from "./direct-ticket.ts";
 import { findPhone } from "./phones.ts";
-
-// An upload is not interactive like the first video frame (PUBLIC_WAIT_MS in direct-stream.ts), and the
-// Vercel path refuses bodies over 4.5 MB, so it is worth waiting longer for the port.
-const UPLOAD_PORT_WAIT_MS = 15_000;
 
 /**
  * A ticket for `PUT https://<codespace>-8791.app.github.dev/adb`. Large files go straight to the phone,

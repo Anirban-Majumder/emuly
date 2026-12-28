@@ -1197,6 +1197,11 @@ async function installByChunks(id, path, bytes, allowDowngrade) {
   const json = body => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   let operation = await emulyFetch(`${base}?direct=1`, json({ source: "upload", key: randomUUID(), filename: basename(path), totalBytes: bytes.length, sha256, ...(allowDowngrade ? { allowDowngrade: true } : {}) }));
+  // The port can open just after the first answer. For a large APK, one more question is cheaper than the relay.
+  if (!operation.direct && !operation.cached && bytes.length > DIRECT_PUT_MAX) {
+    const fresh = await emulyFetch(`${base}/${operation.id}?direct=1`, { method: "GET", timeoutMs: 30_000 }).catch(() => ({}));
+    if (fresh.direct) operation = { ...operation, direct: fresh.direct, relay: fresh.relay ?? operation.relay };
+  }
   operation = await uploadApk(base, operation, bytes);
   const deadline = Date.now() + 10 * 60_000;
   while (!["succeeded", "failed", "cancelled", "interrupted", "expired"].includes(operation.stage)) {

@@ -191,7 +191,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   /** Asks the server for a new chunk ticket. Undefined means: use the Vercel path. */
   async function renewDirect(operationId: string, signal: AbortSignal) {
     try {
-      const response = await fetch(`${base}/app-installs/${operationId}?direct=1`, { cache: "no-store", signal: withTimeout(signal, 20_000) });
+      const response = await fetch(`${base}/app-installs/${operationId}?direct=1`, { cache: "no-store", signal: withTimeout(signal, 25_000) }); // The server waits up to 15 s for the port.
       return response.ok ? parseDirect(await response.json()) : undefined;
     } catch { signal.throwIfAborted(); return undefined; }
   }

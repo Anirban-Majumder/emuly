@@ -12,9 +12,11 @@ import { cleanHash } from "./clean-hash.ts";
 import { DIRECT_DEFAULT_BYTES, directErrorOf, directRequiredBody, relayFallback, relayQuotaBody, type RelayAllowance, type RelayUploads } from "./relay-quota.ts";
 import { PhoneResponseError, parseAppsResponse, parseFileFetch, parseFileFetches, parsePhoneError, parseRunnerUpdate, readPhoneResponse } from "./phone-response.ts";
 
-type Phone = { state: string; android_state: string; codespace_name?: string | null };
+type Phone = { state: string; android_state: string; codespace_name?: string | null; android_started_at?: string | null };
 /** A direct chunk URL and ticket for a browser upload (lib/phone/direct-stream.ts). */
 export type DirectChunkTicket = { url: string; ticket: string; exp: number };
+/** No ticket, and why (DirectMissing in lib/phone/direct-stream.ts). */
+export type NoChunkTicket = { missing: string };
 const global = globalThis as unknown as { __appAdmission?: Map<string, { userId: number; key: string; expires: number }>; __appTransfers?: number };
 const admission = global.__appAdmission ??= new Map();
 const headers = { "Cache-Control": NO_STORE, "X-Content-Type-Options": "nosniff" };
@@ -97,7 +99,7 @@ export type InstallLog = (entry: { userId: number; phoneId: string; message: str
 export type InstallRouteLog = (entry: { phoneId: string; operationId: string; sentVia: "relay" | "gh_ssh"; directError: string }) => Promise<void>;
 
 /** One authorization boundary for inventory, operations, binary upload and launch. */
-export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmission, action, direct, relay, log, logRoute }: {
+export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmission, action, direct, relay, log, logRoute, logLateTicket }: {
   user: () => Promise<{ id: number; authKind?: "session" | "agent"; agentKeyId?: number } | null>;
   /** An activity row for an agent's file fetch, with its X-Emuly-Note. Agent keys only. */
   action?: (call: { userId: number; phoneId: string; agentKeyId: number; label: string; command: string; note: string | null }) => void | Promise<void>;
@@ -106,13 +108,15 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
   upgrade?: (userId: number, id: string) => Promise<{ status: string }>;
   sharedAdmission?: ReturnType<typeof sharedAppAdmission>;
   /**
-   * A ticket so the browser can PUT chunks straight to the codespace, or undefined to keep the Vercel path.
+   * A ticket so the client can PUT chunks straight to the codespace, or the reason to keep the Vercel path.
    * Asked only for a signed-in browser (session and Origin) and an upload still in the "uploading" stage.
    */
-  direct?: (input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string }) => Promise<DirectChunkTicket | undefined>;
+  direct?: (input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string; totalBytes: number; boot?: string | null }) => Promise<DirectChunkTicket | NoChunkTicket>;
   relay?: RelayQuota;
   log?: InstallLog;
   logRoute?: InstallRouteLog;
+  /** An install that started without a ticket got one before its first byte. */
+  logLateTicket?: (entry: { phoneId: string; operationId: string }) => Promise<void>;
 }) {
   /** A log write must never fail the request it describes. */
   const safeLog: InstallLog = async entry => { try { await log?.(entry); } catch (error) { console.error("[install-log] write failed", error); } };
@@ -310,10 +314,20 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         : request.method === "GET" && request.headers.get("sec-fetch-site") === "same-origin" ? new URL(request.url).origin
         : agentDirect ? "" : null;
       let ticket: DirectChunkTicket | undefined;
+      let direct_missing: string | undefined, direct_wait_ms: number | undefined;
       if (direct && wantsDirect && response.ok && (identity.authKind !== "agent" || agentDirect) && origin !== null && stored.codespace_name
         && "stage" in payload && payload.stage === "uploading" && "source" in payload && payload.source === "upload" && "id" in payload) {
-        try { ticket = await direct({ userId: identity.id, phoneId: id, codespaceName: stored.codespace_name, operationId: String(payload.id), origin }); }
-        catch { ticket = undefined; }
+        const asked = Date.now();
+        try {
+          const answer = await direct({ userId: identity.id, phoneId: id, codespaceName: stored.codespace_name, operationId: String(payload.id), origin,
+            totalBytes: Number("totalBytes" in payload && payload.totalBytes || totalBytes), boot: stored.android_started_at });
+          if ("missing" in answer) direct_missing = answer.missing; else ticket = answer;
+        } catch (error) { direct_missing = "error"; console.error("[direct-ticket] failed", error); }
+        direct_wait_ms = Date.now() - asked;
+        if (ticket && request.method === "GET" && logLateTicket && "bytesReceived" in payload && payload.bytesReceived === 0) {
+          try { await logLateTicket({ phoneId: id, operationId: String(payload.id) }); }
+          catch (error) { console.error("[install-log] late ticket write failed", error); }
+        }
       }
       if (response.ok && route === "app-installs" && request.method === "POST" && "id" in payload) {
         const cached = "cached" in payload && payload.cached === true;
@@ -340,7 +354,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         const path = options.json?.source === "url" ? "url" : cached ? "cached" : ticket ? "direct" : "relay";
         const name = options.json?.source === "url" ? new URL(String(options.json.url)).hostname : String(options.json?.filename ?? "");
         await safeLog({ userId: identity.id, phoneId: id, message: `APK install started: ${name}${totalBytes ? ` (${Math.ceil(totalBytes / 1048576)} MB)` : ""} via ${path}`,
-          meta: { operation_id: String(payload.id), source: options.json?.source, path, total_bytes: totalBytes || null, ...(path === "direct" && mayIgnoreTicket ? { unasked_direct: true } : {}) } });
+          meta: { operation_id: String(payload.id), source: options.json?.source, path, total_bytes: totalBytes || null, ...(direct_missing ? { direct_missing } : {}), ...(direct_wait_ms === undefined ? {} : { direct_wait_ms }), ...(path === "direct" && mayIgnoreTicket ? { unasked_direct: true } : {}) } });
       }
       if (response.ok && resource?.[2] === "complete" && request.headers.get("x-emuly-upload-path") === "gh_ssh") {
         await routeUsed(id, resource[1]!, "gh_ssh", request.headers.get("x-emuly-direct-error"));

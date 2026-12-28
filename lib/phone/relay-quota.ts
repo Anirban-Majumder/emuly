@@ -73,6 +73,17 @@ export async function recordInstallRoute(database: Client, { phoneId, operationI
     args: [sentVia, directError, new Date(now).toISOString(), phoneId, operationId] });
 }
 
+/**
+ * A client that got no ticket at create asked again and got one: the bytes now go straight to the phone, so the install
+ * must not count as a relay upload. A later relay chunk is still recorded by recordInstallRoute.
+ */
+export async function recordLateTicket(database: Client, { phoneId, operationId }: { phoneId: string; operationId: string }) {
+  await database.execute({ sql: `UPDATE events SET meta = json_set(meta, '$.path', 'direct', '$.late_ticket', json('true')),
+      message = CASE WHEN message LIKE '% via relay' THEN substr(message, 1, length(message) - length('relay')) || 'direct' ELSE message END
+      WHERE phone_id = ? AND kind = 'action' AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.operation_id') = ?
+        AND json_extract(meta, '$.path') = 'relay' END`, args: [phoneId, operationId] });
+}
+
 /** Relay starts and unsolicited tickets count at create. Explicit fallbacks count on first use, even across midnight. */
 export async function relayUploads(database: Client, userId: number, now = Date.now()): Promise<RelayUploads> {
   const row = (await database.execute({ sql: `SELECT count(*) AS n FROM events WHERE user_id = ? AND kind = 'action'
