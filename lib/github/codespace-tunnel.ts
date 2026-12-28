@@ -293,14 +293,25 @@ const setDirectPortPublic = ({ tp, accessTokens, manager }: LoadedTunnel) => man
  * codespace does not see a new port until a relay client asks for a refresh, and every request to the port hangs until then.
  * Measured 22 Dec 2026: 5 of 5 direct sockets hung for 25 s after a publish; after one refresh, 6 of 6 opened in 0.3 to 0.4 s.
  */
-async function refreshHostPorts({ lookup }: LoadedTunnel, signal?: AbortSignal) {
+async function refreshHostPorts({ lookup }: LoadedTunnel, signal?: AbortSignal, trace?: PortTrace) {
   const client = new TunnelRelayTunnelClient();
   client.acceptLocalConnectionsForForwardedPorts = false;
   try {
-    await client.connect(await lookup());
+    const tunnel = await timedPortStep(trace, "lookup_ms", lookup);
+    await timedPortStep(trace, "connect_ms", () => client.connect(tunnel));
     signal?.throwIfAborted();
-    await client.refreshPorts();
+    await timedPortStep(trace, "refresh_ms", () => client.refreshPorts());
   } finally { await client.dispose().catch(() => {}); }
+}
+
+type PortStep = "metadata_ms" | "update_ms" | "lookup_ms" | "connect_ms" | "refresh_ms";
+export type PortTrace = Partial<Record<PortStep, number>> & { cache?: "local" | "pending" | "shared" | "miss" };
+
+async function timedPortStep<T>(trace: PortTrace | undefined, step: PortStep, run: () => Promise<T>) {
+  if (!trace) return run();
+  const start = performance.now();
+  try { return await run(); }
+  finally { trace[step] = Math.round(performance.now() - start); }
 }
 
 /**
@@ -309,11 +320,11 @@ async function refreshHostPorts({ lookup }: LoadedTunnel, signal?: AbortSignal) 
  * GitHub drops this setting when the codespace stops, so callers make it public again after each
  * start (see the port cache in lib/phone/direct-stream.ts).
  */
-export async function makeDirectPortPublic(token: string, codespaceName: string, signal?: AbortSignal) {
-  const loaded = await loadCodespaceTunnel(token, codespaceName, signal);
+export async function makeDirectPortPublic(token: string, codespaceName: string, signal?: AbortSignal, trace?: PortTrace) {
+  const loaded = await timedPortStep(trace, "metadata_ms", () => loadCodespaceTunnel(token, codespaceName, signal));
   if (!publicPortsAllowed(loaded)) return false;
-  await setDirectPortPublic(loaded);
-  await refreshHostPorts(loaded, signal);
+  await timedPortStep(trace, "update_ms", () => setDirectPortPublic(loaded));
+  await refreshHostPorts(loaded, signal, trace);
   return true;
 }
 

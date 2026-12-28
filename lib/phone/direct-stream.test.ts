@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { directChunks, directStream, directStreamEnabled, ensureDirectPort, memoryPortMarks, PUBLIC_WAIT_MS, recheckDirectPort, setPortMarks, warmDirectPort } from "./direct-stream.ts";
+import { directChunks, directStream, directStreamEnabled, ensureDirectPort, memoryPortMarks, PUBLIC_WAIT_MS, recheckDirectPort, setPortMarks, UPLOAD_PORT_WAIT_MS, warmDirectPort } from "./direct-stream.ts";
 import { parseStreamTicket } from "./phone-response.ts";
 
 // The shared marks live in the database in production. Tests use memory, fresh per file.
@@ -29,7 +29,7 @@ const token = async () => "token";
 const publishes = (codespaceName: string, publish: () => Promise<boolean>) => ensureDirectPort(7, codespaceName, { publish, token });
 let released: (() => void)[] = [];
 const slow = () => new Promise<boolean>(resolve => { released.push(() => resolve(false)); });
-const chunkInput = (codespaceName: string) => ({ userId: 7, phoneId: "ph", codespaceName, operationId: "op", origin: "https://emuly.xyz" });
+const chunkInput = (codespaceName: string) => ({ userId: 7, phoneId: "ph", codespaceName, operationId: "op", origin: "https://emuly.xyz", totalBytes: 5 * 1024 * 1024 });
 
 test("a public port gives a direct URL and a ticket that the browser parser accepts", async t => {
   env(t, { EMULY_DIRECT_SECRET: "s".repeat(40), EMULY_DIRECT_STREAM: "all" });
@@ -46,9 +46,11 @@ test("a public port gives a direct URL and a ticket that the browser parser acce
 test("a public port gives an https chunk URL for browser uploads", async t => {
   env(t, { EMULY_DIRECT_SECRET: "s".repeat(40), EMULY_DIRECT_STREAM: "all" });
   await publishes("cs-chunk-ok", async () => true);
-  const direct = await directChunks(chunkInput("cs-chunk-ok"));
-  assert.equal(direct?.url, "https://cs-chunk-ok-8791.app.github.dev");
-  assert.equal(typeof direct?.ticket, "string");
+  const trace = {};
+  const direct = await directChunks({ ...chunkInput("cs-chunk-ok"), trace });
+  assert.deepEqual(trace, { cache: "local" });
+  assert.ok("ticket" in direct);
+  assert.equal(direct.url, "https://cs-chunk-ok-8791.app.github.dev");
 });
 
 test("no public port, or a slow one, gives no direct ticket: the stream and the upload chunks use Vercel", async t => {
@@ -59,7 +61,7 @@ test("no public port, or a slow one, gives no direct ticket: the stream and the 
   };
   for (const [kind, ask] of Object.entries(asks)) {
     void publishes(`cs-${kind}-false`, async () => false);
-    assert.equal(await ask(`cs-${kind}-false`), undefined, `${kind}: no public port`);
+    assert.deepEqual(await ask(`cs-${kind}-false`), kind === "chunks" ? { missing: "port_failed" } : undefined, `${kind}: no public port`);
   }
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => { released.forEach(release => release()); released = []; });
@@ -67,8 +69,25 @@ test("no public port, or a slow one, gives no direct ticket: the stream and the 
     void publishes(`cs-${kind}-slow`, slow);
     const pending = ask(`cs-${kind}-slow`);
     t.mock.timers.tick(PUBLIC_WAIT_MS);
-    assert.equal(await pending, undefined, `${kind}: slow port`);
+    assert.deepEqual(await pending, kind === "chunks" ? { missing: "port_timeout" } : undefined, `${kind}: slow port`);
   }
+});
+
+test("a large upload gets its ticket from a port that opens after 5 s, and gives up at the upload limit", async t => {
+  env(t, { EMULY_DIRECT_SECRET: "s".repeat(40), EMULY_DIRECT_STREAM: "all" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => { released.forEach(release => release()); released = []; });
+  assert.equal(UPLOAD_PORT_WAIT_MS, 15_000);
+  const large = (codespaceName: string) => directChunks({ ...chunkInput(codespaceName), totalBytes: 40 * 1024 * 1024 });
+  void publishes("cs-large", () => new Promise(resolve => { setTimeout(() => resolve(true), 5_000); }));
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = large("cs-large");
+  t.mock.timers.tick(5_000);
+  assert.ok("ticket" in await pending);
+  void publishes("cs-large-slow", slow);
+  const late = large("cs-large-slow");
+  t.mock.timers.tick(UPLOAD_PORT_WAIT_MS);
+  assert.deepEqual(await late, { missing: "port_timeout" });
 });
 
 test("the port call runs once per codespace boot, and a failure is tried again", async () => {
@@ -231,4 +250,17 @@ test("two tabs failing at once: the second waits on the first check and saves no
   assert.equal(await recheckDirectPort(1, "cs-two", { boot: "b", reopen, token }), "limited", "the route answers 204 and records nothing");
   release();
   assert.equal(await first, "reopened");
+});
+
+test("a publish that hangs ends at its limit, and the next install publishes again", async () => {
+  let calls = 0;
+  const publish = () => { calls++; return calls === 1 ? new Promise<boolean>(() => {}) : Promise.resolve(true); };
+  // AbortSignal.timeout does not keep Node alive, so the test holds a timer of its own.
+  const alive = setTimeout(() => {}, 5_000);
+  try {
+    assert.equal(await ensureDirectPort(1, "cs-hang", { publish, token, limitMs: 20 }), false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await ensureDirectPort(1, "cs-hang", { publish, token, limitMs: 20 }), true);
+    assert.equal(calls, 2);
+  } finally { clearTimeout(alive); }
 });

@@ -106,6 +106,8 @@ test("GET /v1 answers 304 to its own ETag, and ?route= gives one route or the ne
 test("the OpenAPI file has a sound 3.1 structure", async () => {
   const doc = openApiDocument(BASE);
   assert.equal(doc.openapi, "3.1.0");
+  const shot = doc.paths["/v1/phones/{id}/screenshot"]!.get as { responses: { 200: { content: object } } };
+  assert.deepEqual(Object.keys(shot.responses[200].content), ["image/png", "image/webp"]);
   const ids = new Set<string>();
   for (const [path, operations] of Object.entries(doc.paths)) {
     assert.ok(path.startsWith("/v1"));

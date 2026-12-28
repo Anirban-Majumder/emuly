@@ -482,6 +482,29 @@ test("screenshot checks scale and says which scale came back", async () => {
   assert.equal((await api.screenshot(get(`${path}?scale=3`), stored.id)).status, 400);
 });
 
+test("screenshot sends WebP only on request, and says PNG when an older runner ignores the format", async () => {
+  const formats: unknown[] = [], commands: string[] = [];
+  let runnerHasWebp = true;
+  const { api } = fixture({ user: async () => ({ id: 7, authKind: "agent", agentKeyId: 42 }),
+    action: async entry => { commands.push(entry.command); },
+    screenshot: async (_userId, _id, _scale, _codespace, format) => {
+      formats.push(format);
+      return new Response(new Uint8Array([1]), { headers: { "content-type": format && runnerHasWebp ? "image/webp" : "image/png" } });
+    } });
+  const path = `/v1/phones/${stored.id}/screenshot`;
+  const type = async (query: string) => (await api.screenshot(get(`${path}${query}`), stored.id)).headers.get("content-type");
+  assert.equal(await type(""), "image/png");
+  assert.equal(await type("?format=png"), "image/png");
+  assert.equal(await type("?scale=0.5&format=webp"), "image/webp");
+  runnerHasWebp = false;
+  assert.equal(await type("?format=webp"), "image/png");
+  assert.deepEqual(formats, [undefined, undefined, "webp", "webp"]);
+  assert.deepEqual(commands, ["GET screenshot", "GET screenshot", "GET screenshot?scale=0.5&format=webp", "GET screenshot?format=webp"]);
+  const bad = await api.screenshot(get(`${path}?format=jpeg`), stored.id);
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).field, "format");
+});
+
 test("ui passes all=1, keeps the runner's hint, and asks an old runner to update", async () => {
   const calls: boolean[] = [];
   let reply = Response.json({ package: "com.example", count: 1, nodes: [{ text: "OK", tap: [1, 2] }] });

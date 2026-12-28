@@ -69,8 +69,19 @@ export async function recordInstallRoute(database: Client, { phoneId, operationI
 }, now = Date.now()) {
   await database.execute({ sql: `UPDATE events SET meta = json_set(meta, '$.sent_via', ?, '$.direct_error', ?, '$.sent_at', ?)
       WHERE phone_id = ? AND kind = 'action' AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.operation_id') = ?
-        AND json_extract(meta, '$.path') IN ('direct', 'cached') AND json_extract(meta, '$.sent_via') IS NULL END`,
+        AND json_extract(meta, '$.path') IN ('direct', 'cached', 'relay') AND json_extract(meta, '$.sent_via') IS NULL END`,
     args: [sentVia, directError, new Date(now).toISOString(), phoneId, operationId] });
+}
+
+/**
+ * A client that got no ticket at create asked again and got one: the bytes now go straight to the phone, so the install
+ * must not count as a relay upload. A later relay chunk is still recorded by recordInstallRoute.
+ */
+export async function recordLateTicket(database: Client, { phoneId, operationId }: { phoneId: string; operationId: string }) {
+  await database.execute({ sql: `UPDATE events SET meta = json_set(meta, '$.path', 'direct', '$.late_ticket', json('true')),
+      message = CASE WHEN message LIKE '% via relay' THEN substr(message, 1, length(message) - length('relay')) || 'direct' ELSE message END
+      WHERE phone_id = ? AND kind = 'action' AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.operation_id') = ?
+        AND json_extract(meta, '$.path') = 'relay' AND json_extract(meta, '$.sent_via') IS NULL END`, args: [phoneId, operationId] });
 }
 
 /** Relay starts and unsolicited tickets count at create. Explicit fallbacks count on first use, even across midnight. */

@@ -159,14 +159,14 @@ test("Apps gives a direct chunk ticket only to a signed-in browser upload, and a
   const ticket = { url: "https://cs-a-8791.app.github.dev", ticket: "t.s", exp: 1 };
   const asked: { origin: string; operationId: string; codespaceName: string }[] = [];
   const make = (authKind?: "agent", payload: Record<string, unknown> = operation) => createPhoneAppsApi({ user: async () => ({ id: 3, ...(authKind ? { authKind } : {}) }),
-    phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs-a" }),
+    phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs-a", android_started_at: "boot-1" }),
     runner: async () => Response.json(payload),
     direct: async input => { asked.push(input); return ticket; } });
   const body = JSON.stringify({ source: "upload", key: "22222222-2222-4222-8222-222222222222", filename: "app.apk", totalBytes: 10 });
 
   const browser = await (await make()(request("POST", body), "one", ["app-installs"])).json();
   assert.deepEqual(browser.direct, ticket);
-  assert.deepEqual(asked.at(-1), { userId: 3, phoneId: "one", codespaceName: "cs-a", operationId: operation.id, origin: "https://emuly.test" });
+  assert.deepEqual(asked.at(-1), { userId: 3, phoneId: "one", codespaceName: "cs-a", operationId: operation.id, origin: "https://emuly.test", totalBytes: 10, boot: "boot-1", trace: {} });
 
   // An agent key uses its own upload path, and a URL install or a finished stage has no chunks.
   assert.equal((await (await make("agent")(request("POST", body), "one", ["app-installs"])).json()).direct, undefined);
@@ -226,7 +226,7 @@ const OP = "11111111-1111-4111-8111-111111111111";
 const MB = 1024 * 1024;
 function relayApi({ left, ticket = false, authKind = "agent" as "agent" | "session", uploads = 0, cached = false, bytesReceived = 0, cancelStatus = 200, released = [] as string[] }: { left: number; bytesReceived?: number; cancelStatus?: number; released?: string[]; uploads?: number; cached?: boolean; ticket?: boolean; authKind?: "agent" | "session" }) {
   const calls: string[] = []; const added: number[] = []; const logs: string[] = []; const metas: Record<string, unknown>[] = [];
-  const routes: unknown[] = [];
+  const routes: unknown[] = [], late: unknown[] = [];
   const allowance = { used: 500 * MB - left, limit: 500 * MB, left, resetsAt: "2026-12-14T00:00:00.000Z" };
   const api = createPhoneAppsApi({ user: async () => ({ id: 7, authKind, agentKeyId: 1 }),
     phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs" }),
@@ -235,12 +235,12 @@ function relayApi({ left, ticket = false, authKind = "agent" as "agent" | "sessi
       if (path.endsWith("/cancel") && cancelStatus !== 200) return Response.json({ error: "x", errorCode: "unavailable" }, { status: cancelStatus });
       return Response.json({ id: OP, source: "upload", filename: "app.apk", stage: "uploading", bytesReceived, totalBytes: 100 * MB, canCancel: true, ...(cached ? { cached } : {}) });
     },
-    direct: async () => ticket ? { url: "https://cs-8000.app.github.dev", ticket: "t", exp: Date.now() + 600_000 } : undefined,
+    direct: async () => ticket ? { url: "https://cs-8000.app.github.dev", ticket: "t", exp: Date.now() + 600_000 } : { missing: "port_timeout" },
     relay: { allowance: async () => allowance, add: async (_user, bytes) => { added.push(bytes); },
       uploads: async () => ({ used: uploads, limit: 10, resetsAt: "2026-12-14T00:00:00.000Z" }) },
     sharedAdmission: { current: async () => undefined, claim: async () => true, release: async (_user: number, _phone: string, key: string) => { released.push(key); } },
-    log: async entry => { logs.push(entry.message); metas.push(entry.meta); }, logRoute: async entry => { routes.push(entry); } });
-  return { api, calls, added, logs, metas, routes };
+    log: async entry => { logs.push(entry.message); metas.push(entry.meta); }, logRoute: async entry => { routes.push(entry); }, logLateTicket: async entry => { late.push(entry); } });
+  return { api, calls, added, logs, metas, routes, late };
 }
 const create = (totalBytes: number, query = "") => new Request(`https://emuly.test/v1/phones/one/app-installs${query}`, { method: "POST",
   headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "upload", key: OP, filename: "app.apk", totalBytes }) });
@@ -449,6 +449,9 @@ test("an upload that the CLI sent through gh is recorded on complete", async () 
 test("a ?direct=1 create says when the relay uploads of today are used", async () => {
   const relay = async (uploads: number) => (await (await relayApi({ left: 40 * MB, ticket: true, uploads }).api(create(5 * MB, "?direct=1"), "one", ["app-installs"])).json()).relay;
   assert.deepEqual(await relay(9), { spent: false, uploads_today: 9, upload_limit: 10, left_bytes: 40 * MB, resets_at: "2026-12-14T00:00:00.000Z" });
+  const noTicket = relayApi({ left: 40 * MB, uploads: 10 });
+  const initial = await noTicket.api(create(20 * MB, "?direct=1"), "one", ["app-installs"]);
+  assert.equal((await initial.json()).relay.spent, true, "keep SSH fallback advice for a late ticket");
   const spent = await relay(10);
   assert.equal(spent.spent, true); assert.match(spent.next, /emuly install/);
 });
@@ -483,4 +486,25 @@ test("the relay count refusal frees the install slot, and a direct link nobody a
   await api(create(100 * MB), "one", ["app-installs"]);
   await api(create(100 * MB, "?direct=1"), "one", ["app-installs"]);
   assert.deepEqual(metas.map(meta => meta.unasked_direct), [true, undefined]);
+});
+
+test("the install log says why there was no direct ticket and how long the wait was", async () => {
+  const none = relayApi({ left: 400 * MB });
+  await none.api(create(40 * MB, "?direct=1"), "one", ["app-installs"]);
+  assert.equal(none.metas[0]!.path, "relay");
+  assert.equal(none.metas[0]!.direct_missing, "port_timeout");
+  assert.equal(typeof none.metas[0]!.direct_wait_ms, "number");
+  const given = relayApi({ left: 400 * MB, ticket: true });
+  await given.api(create(40 * MB, "?direct=1"), "one", ["app-installs"]);
+  assert.equal(given.metas[0]!.path, "direct");
+  assert.equal("direct_missing" in given.metas[0]!, false);
+});
+
+test("a ticket from GET ?direct=1 is logged as late only before the first byte", async () => {
+  const get = () => new Request(`https://emuly.test/v1/phones/one/app-installs/${OP}?direct=1`);
+  for (const [setup, want] of [[{ ticket: true }, 1], [{ ticket: true, bytesReceived: 4 * MB }, 0], [{ ticket: false }, 0]] as const) {
+    const { api, late } = relayApi({ left: 400 * MB, ...setup });
+    assert.equal((await api(get(), "one", ["app-installs", OP])).status, 200);
+    assert.equal(late.length, want, JSON.stringify(setup));
+  }
 });

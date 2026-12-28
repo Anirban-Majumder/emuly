@@ -6,7 +6,7 @@ import ws from "./ws.cjs";
 import { openScrcpy } from "./scrcpy.mjs";
 import { createHub } from "./scrcpy-hub.mjs";
 import { createRecorder } from "./recording.mjs";
-import { gridOptions, makeGrid, scalePng, screenshotScale } from "./grid.mjs";
+import { encodeScreenshot, gridOptions, makeGrid, screenshotFormat, screenshotScale } from "./grid.mjs";
 import { createUiReader, runUiRead, uiAdb, UI_BUDGET_MS } from "./ui-tree.mjs";
 import { createLiveUi, usesUiAutomation } from "./ui-live.mjs";
 import { openUiSession } from "./ui-session.mjs";
@@ -494,7 +494,7 @@ const talkback = createTalkback({ adb, adbPath: ADB, espeakApk: join(ROOT, "runn
   keepReading: () => recorder.recording() });
 
 const routes = {
-  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(bootNote ? { boot_note: bootNote } : {}),
+  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "screenshotWebp", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(bootNote ? { boot_note: bootNote } : {}),
     busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycleWork + fetches.active() + (adbBusy ? 1 : 0) + (boot || stopping ? 1 : 0),
       idle_ms: Date.now() - lastRequestAt } }),
 
@@ -737,13 +737,14 @@ const server = createServer(async (req, res) => {
         : liveUi.read({ seen: url.searchParams.get("seen") ?? undefined, waitMs: Number(url.searchParams.get("wait")) || 0 });
       return send(200, await runUiRead(work, AbortSignal.any([client.signal, liveUi.interrupt]), Number(req.headers["x-emuly-ui-budget-ms"]) || UI_BUDGET_MS));
     }
-    // A smaller screenshot (?scale=0.5) costs the agent fewer image tokens. No scale: the full PNG.
-    if (req.method === "GET" && path === "/screenshot" && url.searchParams.has("scale")) {
+    // A smaller screenshot (?scale=0.5) costs the agent fewer image tokens. ?format=webp sends the same
+    // pixels in fewer bytes. Neither: the full PNG.
+    if (req.method === "GET" && path === "/screenshot" && (url.searchParams.has("scale") || url.searchParams.has("format"))) {
       const scale = screenshotScale(url.searchParams);
-      const full = await screenshot();
-      const png = scale ? await scalePng(full, scale) : full;
-      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store", "x-screenshot-scale": String(scale ?? 1) });
-      return res.end(png);
+      const format = screenshotFormat(url.searchParams);
+      const image = await encodeScreenshot(await screenshot(), format, scale);
+      res.writeHead(200, { "content-type": image.type, "cache-control": "no-store", "x-screenshot-scale": String(image.scale) });
+      return res.end(image.bytes);
     }
     if (req.method === "GET" && path === "/recording/file") {
       const { path: file, bytes, id } = await recorder.file();

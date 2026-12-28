@@ -17,7 +17,7 @@ const listen = (server: Server) => new Promise<number>(done => server.listen(0, 
  */
 async function install(sizeMiB: number, network: { dns: string; answer?: string[]; phoneStatus?: number;
   /** The relay part of the create answer, and what a fake gh does: `owner` can open the codespace, `none` has no account that can. */
-  relay?: { spent: boolean; left_bytes: number }; gh?: "owner" | "none" | "missing"; lostFinal?: boolean; portBusy?: boolean; explicitToken?: boolean }) {
+  relay?: { spent: boolean; left_bytes: number }; gh?: "owner" | "none" | "missing"; lostFinal?: boolean; ticket?: "late" | "never"; portBusy?: boolean; explicitToken?: boolean }) {
   const directory = mkdtempSync(join(tmpdir(), "emuly-dns-"));
   const relayed: number[] = [], reasons: (string | undefined)[] = [], completed: Record<string, unknown>[] = [], direct: { size: number; authorization?: string; host?: string }[] = [];
   const read = async (request: AsyncIterable<Buffer>) => { let size = 0; for await (const part of request) size += part.length; return size; };
@@ -33,7 +33,8 @@ async function install(sizeMiB: number, network: { dns: string; answer?: string[
     if (request.url!.endsWith("/adb/upload")) return reply({ url: `https://${HOST}/adb`, headers: { authorization: "Emuly-Upload t" } });
     if (request.url!.endsWith("/content")) { relayed.push(size); reasons.push(request.headers["x-emuly-direct-error"] as string | undefined); return reply({}); }
     if (request.url!.endsWith("/complete")) { completed.push({ path: request.headers["x-emuly-upload-path"], why: request.headers["x-emuly-direct-error"] }); return reply({ id: "op", stage: "succeeded" }); }
-    if (request.url!.includes("/app-installs")) return reply({ id: "op", stage: "uploading", bytesReceived: network.lostFinal ? received : 0, direct: { url: `https://${HOST}`, ticket: "t" }, ...(network.relay ? { relay: network.relay } : {}) });
+    if (request.url!.includes("/app-installs")) return reply({ id: "op", stage: "uploading", bytesReceived: network.lostFinal ? received : 0,
+      ...(network.ticket === "never" || network.ticket === "late" && request.method === "POST" ? {} : { direct: { url: `https://${HOST}`, ticket: "t" } }), ...(network.relay ? { relay: network.relay } : {}) });
     response.writeHead(404).end();
   });
   const [phonePort, emulyPort] = await Promise.all([listen(phone), listen(emuly)]);
@@ -171,4 +172,11 @@ test("a port failure or an explicit token without access keeps the relay availab
     if (setup.portBusy) assert.match(result.stderr, /EADDRINUSE/);
     if (setup.explicitToken) assert.doesNotMatch(result.stderr, /GH auth token/);
   }
+});
+
+test("install: with no ticket at create, a large APK asks once more before it uses the relay", async () => {
+  const late = await install(18, { dns: "ok", ticket: "late" });
+  assert.deepEqual([late.direct, late.relayed], [18, 0], late.stderr);
+  const never = await install(18, { dns: "ok", ticket: "never" });
+  assert.deepEqual([never.direct, never.relayed, never.reasons[0]], [0, 18, "no_ticket"], never.stderr);
 });

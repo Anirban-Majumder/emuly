@@ -1,8 +1,9 @@
 import "server-only";
 import { PORTS, runnerHost } from "../../phone/runner/contracts.mjs";
 import { getAccessToken } from "../github/github-token.ts";
-import { makeDirectPortPublic, reopenDirectPort } from "../github/codespace-tunnel.ts";
+import { type PortTrace, makeDirectPortPublic, reopenDirectPort } from "../github/codespace-tunnel.ts";
 import { issueAgentTicket, issueChunkTicket, issueDirectTicket, type AgentTicketInput } from "./direct-ticket.ts";
+import { DIRECT_DEFAULT_BYTES } from "./relay-quota.ts";
 import { claimLease, leaseHeld } from "../data/coordination.ts";
 import { logError } from "../shared/log-error.ts";
 
@@ -15,6 +16,11 @@ export function directStreamEnabled(userId: number) {
 }
 
 export const PUBLIC_WAIT_MS = 2_500;
+/**
+ * A large upload waits longer than the first video frame: without a ticket the whole file goes through Vercel.
+ * With PUBLIC_WAIT_MS here, 38 of 96 installs over 16 MB got no ticket on 27 and 28 Dec 2026, after the publish got slower.
+ */
+export const UPLOAD_PORT_WAIT_MS = 15_000;
 
 // Why this cache exists, and why it is keyed by boot:
 // Port 8791 must be public for the direct path. Making it public costs about 1.5 s of GitHub and
@@ -24,7 +30,7 @@ export const PUBLIC_WAIT_MS = 2_500;
 // blamed the user's network ("blocked", with DNS advice), and video stayed on the slower Vercel path.
 // So each entry also keeps the boot (phones.android_started_at). A new boot is a cache miss, and the
 // first ticket after a start makes the port public again. That call happens anyway on a cold server,
-// so normal use gets no extra trip. A caller with no boot (the app-install route) uses the entry as it is.
+// so normal use gets no extra trip. A caller with no boot uses the entry as it is.
 //
 // Option we did not take (1 Dec 2026): declare port 8791 as public in the codespace config
 // (devcontainer.json "portsAttributes"), so GitHub opens it at each start and the first ticket after
@@ -32,7 +38,7 @@ export const PUBLIC_WAIT_MS = 2_500;
 // public visibility from that file; (2) GitHub reads the file only when it creates a codespace, so
 // existing phones would not get it; (3) an org policy that forbids public ports would ignore it.
 // It could only be a speed gain on top of this cache, never a replacement: keep this code as the safety net.
-type PortEntry = { boot: string | undefined; pending: Promise<boolean> };
+type PortEntry = { ready?: boolean; boot: string | undefined; pending: Promise<boolean> };
 const g = globalThis as unknown as { __directPorts?: Map<string, PortEntry>; __directPortMarks?: PortMarks };
 const ports = () => g.__directPorts ??= new Map();
 /** Old codespaces would stay in the map forever; a phone list is far smaller than this. */
@@ -94,34 +100,60 @@ function remember(codespaceName: string, entry: PortEntry) {
   if (map.size > MAX_PORT_ENTRIES) map.delete(map.keys().next().value as string);
 }
 
-type PortOptions = { boot?: string | null; publish?: typeof makeDirectPortPublic; token?: typeof getAccessToken };
+/** One publish may take this long. Without a limit, a publish that hangs would make every later install on this instance wait for it. */
+const PUBLISH_LIMIT_MS = 20_000;
+
+/** `work`, or a rejection when `signal` fires first. `work` itself continues. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    work.then(resolve, reject);
+  });
+}
+
+type PortOptions = { trace?: PortTrace; limitMs?: number; boot?: string | null; publish?: typeof makeDirectPortPublic; token?: typeof getAccessToken };
 
 /**
  * One public-port call per codespace boot, shared across server instances for 120 s (PortMarks).
  * A failure is logged and forgotten, so a later ticket tries again.
  */
-export function ensureDirectPort(userId: number, codespaceName: string, { boot, publish = makeDirectPortPublic, token = getAccessToken }: PortOptions = {}) {
+export function ensureDirectPort(userId: number, codespaceName: string, { boot, trace, limitMs = PUBLISH_LIMIT_MS, publish = makeDirectPortPublic, token = getAccessToken }: PortOptions = {}) {
   const known = ports().get(codespaceName);
-  if (known && (!boot || known.boot === boot)) return known.pending;
+  if (known && (!boot || known.boot === boot)) {
+    if (trace) trace.cache = known.ready ? "local" : "pending";
+    return known.pending;
+  }
   const shared = marks();
-  const publishNow = () => token(userId).then(secret => publish(secret, codespaceName, AbortSignal.timeout(15_000)))
-    .then(async ok => { if (ok && boot) await shared.mark(codespaceName, boot); return ok; });
+  // A publish that ends after the limit still sets the shared mark, so the next ticket finds the port public.
+  const publishNow = () => untilAborted(token(userId).then(secret => publish(secret, codespaceName, AbortSignal.timeout(15_000), trace))
+    .then(async ok => { if (ok && boot) await shared.mark(codespaceName, boot); return ok; }), AbortSignal.timeout(limitMs));
   const entry: PortEntry = { boot: boot ?? known?.boot,
     pending: (boot ? shared.known(codespaceName, boot) : Promise.resolve(false))
-      .then(hit => hit || publishNow())
+      .then(hit => {
+        if (trace) trace.cache = hit ? "shared" : "miss";
+        return hit || publishNow();
+      })
       .catch(error => { logError("direct_port_publish", error); return false; }) };
-  void entry.pending.then(ok => { if (!ok && ports().get(codespaceName) === entry) ports().delete(codespaceName); });
+  void entry.pending.then(ok => {
+    entry.ready = ok;
+    if (!ok && ports().get(codespaceName) === entry) ports().delete(codespaceName);
+  });
   remember(codespaceName, entry);
   return entry.pending;
 }
 
-/** ensureDirectPort, but false after `ms`: the caller then uses the Vercel path. The timer is always cleared. */
-export async function waitForDirectPort(userId: number, codespaceName: string, boot: string | null | undefined, ms: number) {
+/** "public", "failed" (GitHub refused, or public ports are not allowed) or "timeout" after `ms`. The timer is always cleared. */
+async function directPortState(userId: number, codespaceName: string, boot: string | null | undefined, ms: number, trace?: PortTrace): Promise<"public" | "failed" | "timeout"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([ensureDirectPort(userId, codespaceName, { boot }),
-      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms); })]);
+    return await Promise.race([ensureDirectPort(userId, codespaceName, { boot, trace }).then((ok: boolean) => ok ? "public" as const : "failed" as const),
+      new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), ms); })]);
   } finally { clearTimeout(timer); }
+}
+
+/** True when the port is public within `ms`. When false, the caller uses the Vercel path. */
+export async function waitForDirectPort(userId: number, codespaceName: string, boot: string | null | undefined, ms: number) {
+  return await directPortState(userId, codespaceName, boot, ms) === "public";
 }
 
 /**
@@ -150,7 +182,7 @@ export async function recheckDirectPort(userId: number, codespaceName: string, {
   if (state === "unavailable") logError("direct_port_recheck", new Error("public ports are not allowed for this codespace"));
   if (state !== "reopened" && state !== "public") return "unknown";
   const known = boot ?? ports().get(codespaceName)?.boot;
-  remember(codespaceName, { boot: known, pending: Promise.resolve(true) });
+  remember(codespaceName, { boot: known, ready: true, pending: Promise.resolve(true) });
   if (known) await marks().mark(codespaceName, known);
   return state;
 }
@@ -195,16 +227,20 @@ export async function directStream(input: { userId: number; phoneId: string; cod
 }
 
 export type DirectChunks = { url: string; ticket: string; exp: number };
+/** Why an upload got no ticket. Saved with the install, so a rise shows in one query. */
+export type DirectMissing = { missing: "off" | "old_runner" | "port_timeout" | "port_failed" };
 
 /**
- * The direct URL and chunk ticket for one browser APK upload, or undefined when the chunks must use Vercel.
+ * The direct URL and chunk ticket for one APK upload, or the reason that the chunks must use Vercel.
+ * Only an upload above DIRECT_DEFAULT_BYTES waits long: a small file is quick through Vercel.
  * The caller checks that the runner reports the `directChunk` capability.
  */
-export async function directChunks(input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string; boot?: string | null }): Promise<DirectChunks | undefined> {
-  if (!directStreamEnabled(input.userId)) return undefined;
-  if (!await waitForDirectPort(input.userId, input.codespaceName, input.boot, PUBLIC_WAIT_MS)) return undefined;
+export async function directChunks(input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string; totalBytes: number; trace?: PortTrace; boot?: string | null }): Promise<DirectChunks | DirectMissing> {
+  if (!directStreamEnabled(input.userId)) return { missing: "off" };
+  const port = await directPortState(input.userId, input.codespaceName, input.boot, input.totalBytes > DIRECT_DEFAULT_BYTES ? UPLOAD_PORT_WAIT_MS : PUBLIC_WAIT_MS, input.trace);
+  if (port !== "public") return { missing: port === "timeout" ? "port_timeout" : "port_failed" };
   const issued = issueChunkTicket(input);
-  return issued ? { url: `https://${runnerHost(input.codespaceName, PORTS.DIRECT)}`, ...issued } : undefined;
+  return issued ? { url: `https://${runnerHost(input.codespaceName, PORTS.DIRECT)}`, ...issued } : { missing: "off" };
 }
 
 /**

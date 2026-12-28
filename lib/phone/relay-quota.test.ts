@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@libsql/client";
-import { addRelayBytes, recordInstallRoute, relayAllowance, relayBytesToday, relayDailyLimit, relayUploads, RELAY_DAILY_BYTES } from "./relay-quota.ts";
+import { addRelayBytes, recordInstallRoute, recordLateTicket, relayAllowance, relayBytesToday, relayDailyLimit, relayUploads, RELAY_DAILY_BYTES } from "./relay-quota.ts";
 
 async function db() {
   const client = createClient({ url: ":memory:" });
@@ -79,4 +79,22 @@ test("an offered cache hit or direct upload counts once on the UTC day of its fi
   }
   assert.equal((await relayUploads(client, 1, day)).used, 2);
   assert.equal((await relayUploads(client, 1, day + 86_400_000)).used, 0);
+});
+
+test("a late ticket turns a relay install into a direct one, and a relay chunk after it still counts", async () => {
+  const client = await db();
+  await client.execute("CREATE TABLE events (user_id INTEGER, phone_id TEXT, kind TEXT, ts TEXT, message TEXT, meta TEXT)");
+  for (const id of ["late", "other"]) await client.execute({ sql: "INSERT INTO events VALUES (1, 'p', 'action', '2026-12-13T11:00:00.000Z', 'APK install started: a.apk (40 MB) via relay', ?)",
+    args: [JSON.stringify({ path: "relay", operation_id: id, direct_missing: "port_timeout" })] });
+  // The other renewal was pending when the relay accepted its first chunk.
+  await recordInstallRoute(client, { phoneId: "p", operationId: "other", sentVia: "relay", directError: "no_ticket" }, day);
+  await recordLateTicket(client, { phoneId: "p", operationId: "other" });
+  assert.equal((await relayUploads(client, 1, day)).used, 2);
+  await recordLateTicket(client, { phoneId: "p", operationId: "late" });
+  assert.equal((await relayUploads(client, 1, day)).used, 1);
+  const row = (await client.execute("SELECT message, meta FROM events WHERE json_extract(meta, '$.operation_id') = 'late'")).rows[0]!;
+  assert.equal(row.message, "APK install started: a.apk (40 MB) via direct");
+  assert.deepEqual(JSON.parse(String(row.meta)), { path: "direct", operation_id: "late", direct_missing: "port_timeout", late_ticket: true });
+  await recordInstallRoute(client, { phoneId: "p", operationId: "late", sentVia: "relay", directError: "timeout" }, day);
+  assert.equal((await relayUploads(client, 1, day)).used, 2);
 });

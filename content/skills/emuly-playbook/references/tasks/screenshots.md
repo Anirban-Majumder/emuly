@@ -149,6 +149,11 @@ Use the first way that you can.
    best quality. The `X-Screenshot-Scale` header says which scale came back; `1` from an
    older runner means it ignored `scale`.
 
+   Optional: add `?format=webp` (or `&format=webp` after `scale`) for a lossless WebP. It has
+   exactly the same pixels in about half the bytes. PNG is the default. Use WebP only if your
+   image tool can read it, and save the file as `.webp`. Check the `Content-Type` header: a
+   phone with an older runner sends `image/png`, so save that file as `.png`.
+
 2. **agent-device** (when it is set up, see `references/tasks/agent-device.md`). No extra
    install.
 

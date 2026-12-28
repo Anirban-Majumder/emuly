@@ -4,7 +4,20 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gridOptions, gridPage, makeGrid, scalePng, screenshotScale } from "../../phone/runner/grid.mjs";
+import { encodeScreenshot, gridOptions, gridPage, makeGrid, scalePng, screenshotFormat, screenshotScale, webpFromPng } from "../../phone/runner/grid.mjs";
+
+test("overlapping requests share an encode and report full scale if both encoders fail", async () => {
+  const full = Buffer.from("png");
+  let calls = 0;
+  const fail = async () => { calls++; throw new Error("ffmpeg unavailable"); };
+  const render = () => encodeScreenshot(full, "webp", 0.5, { webp: fail, resize: fail });
+  const first = render();
+  assert.equal(render(), first);
+  assert.deepEqual(await first, { bytes: full, type: "image/png", scale: 1 });
+  assert.equal(calls, 2);
+  await render();
+  assert.equal(calls, 4, "a later request retries");
+});
 
 const params = (query: string) => new URLSearchParams(query);
 
@@ -33,6 +46,12 @@ test("screenshot scale accepts 0.1 to 1 and treats 1 as full size", () => {
   assert.throws(() => screenshotScale(params("scale=2")), /scale must be a number from 0.1 to 1/);
 });
 
+test("screenshot format is PNG unless the caller asks for WebP", () => {
+  assert.equal(screenshotFormat(params("")), "png");
+  assert.equal(screenshotFormat(params("format=webp")), "webp");
+  assert.throws(() => screenshotFormat(params("format=jpeg")), /format must be png or webp/);
+});
+
 test("a missing ffmpeg gets ffmpeg_missing", async () => {
   await assert.rejects(scalePng(Buffer.from("x"), 0.5, { ffmpeg: "emuly-no-such-ffmpeg" }),
     (error: { code: string; status: number }) => error.code === "ffmpeg_missing" && error.status === 503);
@@ -54,5 +73,13 @@ test("ffmpeg makes a JPEG sheet and a smaller PNG", { skip: !ffmpeg && "ffmpeg i
     assert.equal(small.subarray(1, 4).toString(), "PNG");
     assert.equal(small.readUInt32BE(16), 200);
     assert.equal(small.readUInt32BE(20), 400);
+
+    // WebP must keep every pixel: compare the decoded colors, at full size and after a scale.
+    const pixels = (image: Buffer) => execFileSync("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+      { input: image, maxBuffer: 16 * 1024 * 1024 });
+    for (const [webp, same] of [[await webpFromPng(png), png], [await webpFromPng(png, 0.5), small]] as const) {
+      assert.equal(webp.subarray(0, 4).toString() + webp.subarray(8, 12).toString(), "RIFFWEBP");
+      assert.ok(pixels(webp).equals(pixels(same)));
+    }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

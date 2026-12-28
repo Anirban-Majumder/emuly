@@ -101,9 +101,52 @@ export function screenshotScale(params) {
   return value === 1 ? null : value;
 }
 
-/** Makes a PNG smaller. scale 0.5 gives half the width and height, so about a quarter of the image tokens. */
+/** Reads ?format= for a screenshot: png (the default) or webp. */
+export function screenshotFormat(params) {
+  const value = params.get("format") || "png";
+  if (value !== "png" && value !== "webp") throw new GridError(400, "invalid_input", "format must be png or webp.");
+  return value;
+}
+
+// The capture buffer changes on fresh input. Only share work for that exact frame and scale.
+const encodes = new WeakMap();
+export function encodeScreenshot(full, format, scale, { webp = webpFromPng, resize = scalePng } = {}) {
+  let pending = encodes.get(full);
+  if (!pending) encodes.set(full, pending = new Map());
+  const key = `${format}:${scale}`;
+  if (!pending.has(key)) {
+    const encode = async () => {
+      if (format === "webp") {
+        const bytes = await webp(full, scale).catch(() => null);
+        if (bytes) return { bytes, type: "image/webp", scale: scale ?? 1 };
+      }
+      const png = scale ? await resize(full, scale).catch(() => null) : null;
+      return { bytes: png ?? full, type: "image/png", scale: png ? scale : 1 };
+    };
+    pending.set(key, encode().finally(() => pending.delete(key)));
+  }
+  return pending.get(key);
+}
+
+const scaleFilter = scale => `scale=trunc(iw*${scale}/2)*2:-2:flags=area`;
+
+/**
+ * Turns a PNG into a lossless WebP: the same pixels in about half the bytes. scale is optional.
+ * bgra keeps the exact colors; the yuv formats would change them.
+ */
+export function webpFromPng(png, scale, { ffmpeg = "ffmpeg" } = {}) {
+  return runFfmpeg(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "png_pipe", "-i", "pipe:0",
+    ...(scale ? ["-vf", scaleFilter(scale)] : []), "-frames:v", "1", "-f", "image2pipe", "-c:v", "libwebp",
+    "-pix_fmt", "bgra", "-lossless", "1", "-compression_level", "2", "-quality", "50", "pipe:1"],
+  { input: png, timeoutMs: 5_000, what: "the screenshot" });
+}
+
+/**
+ * Makes a PNG smaller. scale 0.5 gives half the width and height, so about a quarter of the image tokens.
+ * The server waits 20 s for a screenshot in all, so a resize after a failed WebP (5 s) must end well before that.
+ */
 export function scalePng(png, scale, { ffmpeg = "ffmpeg" } = {}) {
   return runFfmpeg(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "png_pipe", "-i", "pipe:0",
-    "-vf", `scale=trunc(iw*${scale}/2)*2:-2:flags=area`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"],
-  { input: png, timeoutMs: 20_000, what: "the screenshot" });
+    "-vf", scaleFilter(scale), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"],
+  { input: png, timeoutMs: 8_000, what: "the screenshot" });
 }
