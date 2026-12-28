@@ -30,7 +30,8 @@ export function withApiUsage<C>(route: (request: Request, context: C) => Respons
     // A script that repeats the same call for the same answer waits here (lib/repeat-guard.ts).
     let blocked: Response | undefined;
     try { blocked = repeats.blocked(request); } catch { /* no limit */ }
-    if (blocked) return blocked;
+    // A revoked or expired key must go through the route's normal 401 handling.
+    if (blocked && await getUser()) return blocked;
     const response = await route(request, context);
     let repeat: Repeat = { tip: false };
     try { repeat = await repeats.seen(request, response); } catch { /* no limit */ }

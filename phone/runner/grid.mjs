@@ -108,6 +108,26 @@ export function screenshotFormat(params) {
   return value;
 }
 
+// The capture buffer changes on fresh input. Only share work for that exact frame and scale.
+const encodes = new WeakMap();
+export function encodeScreenshot(full, format, scale, { webp = webpFromPng, resize = scalePng } = {}) {
+  let pending = encodes.get(full);
+  if (!pending) encodes.set(full, pending = new Map());
+  const key = `${format}:${scale}`;
+  if (!pending.has(key)) {
+    const encode = async () => {
+      if (format === "webp") {
+        const bytes = await webp(full, scale).catch(() => null);
+        if (bytes) return { bytes, type: "image/webp", scale: scale ?? 1 };
+      }
+      const png = scale ? await resize(full, scale).catch(() => null) : null;
+      return { bytes: png ?? full, type: "image/png", scale: png ? scale : 1 };
+    };
+    pending.set(key, encode().finally(() => pending.delete(key)));
+  }
+  return pending.get(key);
+}
+
 const scaleFilter = scale => `scale=trunc(iw*${scale}/2)*2:-2:flags=area`;
 
 /**
@@ -121,9 +141,12 @@ export function webpFromPng(png, scale, { ffmpeg = "ffmpeg" } = {}) {
   { input: png, timeoutMs: 5_000, what: "the screenshot" });
 }
 
-/** Makes a PNG smaller. scale 0.5 gives half the width and height, so about a quarter of the image tokens. */
+/**
+ * Makes a PNG smaller. scale 0.5 gives half the width and height, so about a quarter of the image tokens.
+ * The server waits 20 s for a screenshot in all, so a resize after a failed WebP (5 s) must end well before that.
+ */
 export function scalePng(png, scale, { ffmpeg = "ffmpeg" } = {}) {
   return runFfmpeg(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "png_pipe", "-i", "pipe:0",
     "-vf", scaleFilter(scale), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"],
-  { input: png, timeoutMs: 20_000, what: "the screenshot" });
+  { input: png, timeoutMs: 8_000, what: "the screenshot" });
 }

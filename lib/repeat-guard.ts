@@ -25,13 +25,13 @@ const BODY_LIMIT = 256 * 1024;
 const REPORT_MS = 24 * 60 * 60_000;
 const IDLE_STATES = new Set(["stopped", "error", "deleted"]);
 
-type Entry = { hash: string; times: number[]; until: number; cooled: boolean; reportedAt: number };
+type Entry = { hash: string; times: number[]; until: number; cooled: boolean };
 export type Repeat = { tip: boolean; report?: { path: string; count: number } };
 
 /** The caller and the call, or undefined when this call never counts. The key is hashed and stays in memory. */
 function callerOf(request: Request): string | undefined {
   const auth = request.headers.get("authorization") ?? "";
-  return /^Bearer\s+\S/i.test(auth) ? createHash("sha256").update(auth).digest("base64url").slice(0, 16) : undefined;
+  return /^Bearer\s+\S/i.test(auth) ? createHash("sha256").update(auth.replace(/^Bearer\s+/i, "")).digest("base64url").slice(0, 16) : undefined;
 }
 function pathOf(request: Request): string | undefined {
   if (request.method !== "GET") return undefined;
@@ -41,15 +41,19 @@ function pathOf(request: Request): string | undefined {
   return /^\/v1\/phones(?:\/[^/]+)?\/?$/.test(url.pathname) ? url.pathname.replace(/\/$/, "") : undefined;
 }
 
-/** True when no phone in the reply runs, starts or stops. */
+/** True when the reply has phones and none of them runs, starts or stops. An empty list is smaller than the 429, so it never counts. */
 function allIdle(body: unknown): boolean {
   if (!body || typeof body !== "object") return false;
   const phones = Array.isArray((body as { phones?: unknown }).phones) ? (body as { phones: unknown[] }).phones : [body];
-  return phones.every(phone => IDLE_STATES.has(String((phone as { state?: unknown } | null)?.state)));
+  return phones.length > 0 && phones.every(phone => IDLE_STATES.has(String((phone as { state?: unknown } | null)?.state)));
 }
 
 export function createRepeatGuard(now: () => number = Date.now) {
   const callers = new Map<string, Map<string, Entry>>();
+
+  // Writes reset the polling count, but must not reset the daily event budget.
+  const reported = new Map<string, number>();
+  const admitted = new WeakMap<Request, number>();
 
   return {
     /** Before the route: the 429 of a running cooldown, or undefined. */
@@ -57,10 +61,13 @@ export function createRepeatGuard(now: () => number = Date.now) {
       const caller = callerOf(request), path = pathOf(request);
       const entry = caller && path ? callers.get(caller)?.get(path) : undefined;
       const left = entry ? entry.until - now() : 0;
-      if (left <= 0) return undefined;
+      if (left <= 0) {
+        if (caller && path) admitted.set(request, entry?.until ?? 0);
+        return undefined;
+      }
       const seconds = Math.ceil(left / 1000);
-      return json({ error: "rate_limited", message: `This answer has not changed in many calls, and no phone is running. Ask again in ${seconds} s.`,
-        retry_after: seconds, hint: "Ask at most once a minute. To wait for one phone, use GET /v1/phones/{id}?wait_for=ready. Starting a phone ends this wait." },
+      return json({ error: "rate_limited", message: `This answer has not changed in many calls. Ask again in ${seconds} s.`,
+        retry_after: seconds, hint: "Respect Retry-After even if someone starts the phone in a browser. Once startup begins, GET /v1/phones/{id}?wait_for=ready can check readiness." },
       429, { "Retry-After": String(seconds) });
     },
 
@@ -84,17 +91,23 @@ export function createRepeatGuard(now: () => number = Date.now) {
       }
       const at = now(), hash = createHash("sha256").update(text).digest("base64url");
       const old = calls.get(path);
+      // A concurrent response may have started a cooldown since this read was admitted.
+      if (old && (old.until > at || old.until > (admitted.get(request) ?? at))) return none;
       const same = old?.hash === hash && at - old.times.at(-1)! < WINDOW_MS ? old : undefined;
-      const entry: Entry = same ?? { hash, times: [], until: 0, cooled: false, reportedAt: old?.reportedAt ?? -Infinity };
+      const entry: Entry = same ?? { hash, times: [], until: 0, cooled: false };
       entry.times = [...entry.times.filter(time => at - time < WINDOW_MS), at];
       calls.set(path, entry);
       const count = entry.times.length;
       if (!entry.cooled && count < COOLDOWN_AT) return { tip: count >= TIP_AT };
       entry.cooled = true;
       entry.until = at + COOLDOWN_MS;
-      if (at - entry.reportedAt < REPORT_MS) return { tip: true };
-      entry.reportedAt = at;
-      return { tip: true, report: { path: path === "/v1/phones" ? "GET /v1/phones" : "GET /v1/phones/{id}", count } };
+      const command = path === "/v1/phones" ? "GET /v1/phones" : "GET /v1/phones/{id}";
+      const key = caller + command;
+      if (at - (reported.get(key) ?? -Infinity) < REPORT_MS) return { tip: true };
+      reported.delete(key);
+      reported.set(key, at);
+      if (reported.size > MAX_CALLERS * 2) reported.delete(reported.keys().next().value!);
+      return { tip: true, report: { path: command, count } };
     },
   };
 }

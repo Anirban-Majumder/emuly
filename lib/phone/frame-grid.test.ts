@@ -4,7 +4,20 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gridOptions, gridPage, makeGrid, scalePng, screenshotFormat, screenshotScale, webpFromPng } from "../../phone/runner/grid.mjs";
+import { encodeScreenshot, gridOptions, gridPage, makeGrid, scalePng, screenshotFormat, screenshotScale, webpFromPng } from "../../phone/runner/grid.mjs";
+
+test("overlapping requests share an encode and report full scale if both encoders fail", async () => {
+  const full = Buffer.from("png");
+  let calls = 0;
+  const fail = async () => { calls++; throw new Error("ffmpeg unavailable"); };
+  const render = () => encodeScreenshot(full, "webp", 0.5, { webp: fail, resize: fail });
+  const first = render();
+  assert.equal(render(), first);
+  assert.deepEqual(await first, { bytes: full, type: "image/png", scale: 1 });
+  assert.equal(calls, 2);
+  await render();
+  assert.equal(calls, 4, "a later request retries");
+});
 
 const params = (query: string) => new URLSearchParams(query);
 

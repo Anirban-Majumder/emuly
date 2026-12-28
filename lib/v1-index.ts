@@ -89,7 +89,8 @@ export function openApiDocument(baseUrl: string) {
         : route.consumes ? { requestBody: { content: { [route.consumes]: { schema: { type: "string", format: "binary" } } } } } : {}),
       responses: {
         "200": route.produces
-          ? { description: "OK", content: { [route.produces]: { schema: { type: "string", format: "binary" } } } }
+          ? { description: "OK", content: Object.fromEntries([route.produces, ...route.alsoProduces ?? []].map(type =>
+            [type, { schema: { type: "string", format: "binary" } }])) }
           : { description: "OK", content: { "application/json": { schema: { type: "object" }, ...(route.reply ? { example: route.reply } : {}) } } },
         default: { $ref: "#/components/responses/Error" },
       },

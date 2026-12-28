@@ -55,8 +55,8 @@ export const HINTS = {
   use_timeline: "Recording a test? Start it with {\"timeline\":true} (CLI: --timeline). The stop reply then lists what changed on the screen "
     + "after each tap, with times, so you need not watch the video. The app's text goes into that log; \"timeline_text\":false leaves it out. "
     + "Use it next time, no need to record again. emuly-playbook references/tasks/screenshots.md.",
-  use_slower_poll: "This answer has not changed in your last 10 calls, and no phone is running. Ask at most once a minute. "
-    + "To wait for one phone: GET /v1/phones/<id>?wait_for=ready&timeout_s=60 replies when it is ready. More equal calls get a 60 s wait (429).",
+  use_slower_poll: "This answer has not changed in your last 10 calls. Ask at most once a minute. "
+    + "Once a phone is starting, GET /v1/phones/<id>?wait_for=ready&timeout_s=60 replies when it is ready. More equal calls get a 60 s wait (429).",
   use_live_feed: "You take many screenshots. If you must see each change fast, POST /v1/phones/<id>/stream-ticket gives the live screen as video, "
     + "with a new frame every 33 ms. emuly-playbook references/tasks/live-feed.md. For your own checks, ?scale=0.5 is smaller. For normal tests, continue as you are.",
 } as const;

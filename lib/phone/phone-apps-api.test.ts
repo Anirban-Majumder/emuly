@@ -166,7 +166,7 @@ test("Apps gives a direct chunk ticket only to a signed-in browser upload, and a
 
   const browser = await (await make()(request("POST", body), "one", ["app-installs"])).json();
   assert.deepEqual(browser.direct, ticket);
-  assert.deepEqual(asked.at(-1), { userId: 3, phoneId: "one", codespaceName: "cs-a", operationId: operation.id, origin: "https://emuly.test", totalBytes: 10, boot: "boot-1" });
+  assert.deepEqual(asked.at(-1), { userId: 3, phoneId: "one", codespaceName: "cs-a", operationId: operation.id, origin: "https://emuly.test", totalBytes: 10, boot: "boot-1", trace: {} });
 
   // An agent key uses its own upload path, and a URL install or a finished stage has no chunks.
   assert.equal((await (await make("agent")(request("POST", body), "one", ["app-installs"])).json()).direct, undefined);
@@ -449,6 +449,9 @@ test("an upload that the CLI sent through gh is recorded on complete", async () 
 test("a ?direct=1 create says when the relay uploads of today are used", async () => {
   const relay = async (uploads: number) => (await (await relayApi({ left: 40 * MB, ticket: true, uploads }).api(create(5 * MB, "?direct=1"), "one", ["app-installs"])).json()).relay;
   assert.deepEqual(await relay(9), { spent: false, uploads_today: 9, upload_limit: 10, left_bytes: 40 * MB, resets_at: "2026-12-14T00:00:00.000Z" });
+  const noTicket = relayApi({ left: 40 * MB, uploads: 10 });
+  const initial = await noTicket.api(create(20 * MB, "?direct=1"), "one", ["app-installs"]);
+  assert.equal((await initial.json()).relay.spent, true, "keep SSH fallback advice for a late ticket");
   const spent = await relay(10);
   assert.equal(spent.spent, true); assert.match(spent.next, /emuly install/);
 });

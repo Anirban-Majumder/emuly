@@ -46,7 +46,9 @@ test("a public port gives a direct URL and a ticket that the browser parser acce
 test("a public port gives an https chunk URL for browser uploads", async t => {
   env(t, { EMULY_DIRECT_SECRET: "s".repeat(40), EMULY_DIRECT_STREAM: "all" });
   await publishes("cs-chunk-ok", async () => true);
-  const direct = await directChunks(chunkInput("cs-chunk-ok"));
+  const trace = {};
+  const direct = await directChunks({ ...chunkInput("cs-chunk-ok"), trace });
+  assert.deepEqual(trace, { cache: "local" });
   assert.ok("ticket" in direct);
   assert.equal(direct.url, "https://cs-chunk-ok-8791.app.github.dev");
 });
@@ -75,6 +77,7 @@ test("a large upload gets its ticket from a port that opens after 5 s, and gives
   env(t, { EMULY_DIRECT_SECRET: "s".repeat(40), EMULY_DIRECT_STREAM: "all" });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => { released.forEach(release => release()); released = []; });
+  assert.equal(UPLOAD_PORT_WAIT_MS, 15_000);
   const large = (codespaceName: string) => directChunks({ ...chunkInput(codespaceName), totalBytes: 40 * 1024 * 1024 });
   void publishes("cs-large", () => new Promise(resolve => { setTimeout(() => resolve(true), 5_000); }));
   await new Promise(resolve => setImmediate(resolve));
@@ -247,4 +250,17 @@ test("two tabs failing at once: the second waits on the first check and saves no
   assert.equal(await recheckDirectPort(1, "cs-two", { boot: "b", reopen, token }), "limited", "the route answers 204 and records nothing");
   release();
   assert.equal(await first, "reopened");
+});
+
+test("a publish that hangs ends at its limit, and the next install publishes again", async () => {
+  let calls = 0;
+  const publish = () => { calls++; return calls === 1 ? new Promise<boolean>(() => {}) : Promise.resolve(true); };
+  // AbortSignal.timeout does not keep Node alive, so the test holds a timer of its own.
+  const alive = setTimeout(() => {}, 5_000);
+  try {
+    assert.equal(await ensureDirectPort(1, "cs-hang", { publish, token, limitMs: 20 }), false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await ensureDirectPort(1, "cs-hang", { publish, token, limitMs: 20 }), true);
+    assert.equal(calls, 2);
+  } finally { clearTimeout(alive); }
 });

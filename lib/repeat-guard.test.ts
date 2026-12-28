@@ -42,6 +42,28 @@ test("equal answers get a tip, then a 60 s cooldown that never gets longer", asy
   }
 });
 
+test("a late response cannot move the original deadline, even if it arrives after expiry", async () => {
+  const { guard, repeat, wait } = setup();
+  const idle = list("stopped");
+  await repeat(29, idle);
+  const reads = [req(), req(), req()];
+  for (const r of reads) assert.equal(guard.blocked(r), undefined);
+  await guard.seen(reads[0]!, Response.json(idle));
+  wait(9_000);
+  await guard.seen(reads[1]!, Response.json(idle));
+  assert.equal(guard.blocked(req())?.headers.get("retry-after"), "51");
+  wait(51_000);
+  await guard.seen(reads[2]!, Response.json(idle));
+  assert.equal(guard.blocked(req()), undefined);
+});
+
+test("successful writes clear counts without allowing a second daily report", async () => {
+  const { call, repeat } = setup();
+  await repeat(30, list("stopped"));
+  await call({}, req("/v1/phones/p/start", "a", "POST"));
+  assert.deepEqual(await repeat(30, list("stopped")), { tip: true });
+});
+
 test("a new answer ends the count, and other calls and callers are not blocked", async () => {
   const { guard, call, repeat, wait } = setup();
   await repeat(COOLDOWN_AT, list("stopped"));
@@ -72,6 +94,7 @@ test("polling never counts while a phone runs or starts, with wait_for, for a br
   }
   assert.deepEqual(await setup().repeat(COOLDOWN_AT * 2, { state: "stopped" }, () => req("/v1/phones/phone-0?wait_for=ready")), none);
   assert.deepEqual(await setup().repeat(COOLDOWN_AT * 2, list("stopped"), () => req("/v1/phones", null)), none);
+  assert.deepEqual(await setup().repeat(COOLDOWN_AT * 2, list()), none, "no phones yet");
   const { call } = setup();
   for (let i = 0; i < COOLDOWN_AT * 2; i++) assert.deepEqual(await call({ error: "request_failed" }, req(), 502), none);
 });

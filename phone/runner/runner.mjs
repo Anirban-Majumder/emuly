@@ -6,7 +6,7 @@ import ws from "./ws.cjs";
 import { openScrcpy } from "./scrcpy.mjs";
 import { createHub } from "./scrcpy-hub.mjs";
 import { createRecorder } from "./recording.mjs";
-import { gridOptions, makeGrid, scalePng, screenshotFormat, screenshotScale, webpFromPng } from "./grid.mjs";
+import { encodeScreenshot, gridOptions, makeGrid, screenshotFormat, screenshotScale } from "./grid.mjs";
 import { createUiReader, runUiRead, uiAdb, UI_BUDGET_MS } from "./ui-tree.mjs";
 import { createLiveUi, usesUiAutomation } from "./ui-live.mjs";
 import { openUiSession } from "./ui-session.mjs";
@@ -742,16 +742,9 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/screenshot" && (url.searchParams.has("scale") || url.searchParams.has("format"))) {
       const scale = screenshotScale(url.searchParams);
       const format = screenshotFormat(url.searchParams);
-      const full = await screenshot();
-      // If WebP fails, the PNG below still answers. The content type says which one came.
-      const webp = format === "webp" ? await webpFromPng(full, scale).catch(() => null) : null;
-      if (webp) {
-        res.writeHead(200, { "content-type": "image/webp", "cache-control": "no-store", "x-screenshot-scale": String(scale ?? 1) });
-        return res.end(webp);
-      }
-      const png = scale ? await scalePng(full, scale) : full;
-      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store", "x-screenshot-scale": String(scale ?? 1) });
-      return res.end(png);
+      const image = await encodeScreenshot(await screenshot(), format, scale);
+      res.writeHead(200, { "content-type": image.type, "cache-control": "no-store", "x-screenshot-scale": String(image.scale) });
+      return res.end(image.bytes);
     }
     if (req.method === "GET" && path === "/recording/file") {
       const { path: file, bytes, id } = await recorder.file();

@@ -1,5 +1,7 @@
 import { apiError, InputError, inputReply, NO_STORE, type InputDetail } from "../http.ts";
 import "server-only";
+import type { PortTrace } from "../github/codespace-tunnel.ts";
+import { logError } from "../shared/log-error.ts";
 import { randomUUID } from "node:crypto";
 import { phoneNotReady } from "./phone-not-ready.ts";
 import { unknownRouteBody } from "../v1-routes.ts";
@@ -111,7 +113,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
    * A ticket so the client can PUT chunks straight to the codespace, or the reason to keep the Vercel path.
    * Asked only for a signed-in browser (session and Origin) and an upload still in the "uploading" stage.
    */
-  direct?: (input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string; totalBytes: number; boot?: string | null }) => Promise<DirectChunkTicket | NoChunkTicket>;
+  direct?: (input: { userId: number; phoneId: string; codespaceName: string; operationId: string; origin: string; totalBytes: number; trace: PortTrace; boot?: string | null }) => Promise<DirectChunkTicket | NoChunkTicket>;
   relay?: RelayQuota;
   log?: InstallLog;
   logRoute?: InstallRouteLog;
@@ -119,7 +121,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
   logLateTicket?: (entry: { phoneId: string; operationId: string }) => Promise<void>;
 }) {
   /** A log write must never fail the request it describes. */
-  const safeLog: InstallLog = async entry => { try { await log?.(entry); } catch (error) { console.error("[install-log] write failed", error); } };
+  const safeLog: InstallLog = async entry => { try { await log?.(entry); } catch (error) { logError("install_write", error); } };
   // Older clients report no error header. Any offset can be the first relay chunk.
   // This bounded set only saves writes. SQL handles concurrent requests and cold starts.
   const relayed = new Set<string>();
@@ -133,7 +135,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         relayed.add(key);
       }
     }
-    catch (error) { console.error("[install-log] route write failed", error); }
+    catch (error) { logError("install_route_write", error); }
   }
   /** The 429 for the relay limit. A refused create is logged, so abuse shows in one query. */
   async function quotaReply(userId: number, phoneId: string, allowance: RelayAllowance, directPossible: boolean, logEvent = true) {
@@ -260,7 +262,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         // The first relay chunk of an install names why direct failed. Later chunks write nothing.
         const directError = request.headers.get("x-emuly-direct-error");
         await Promise.all([
-          relay.add(identity.id, options.bytes.length).catch(error => console.error(`[relay-quota] add failed user=${identity.id}`, error)),
+          relay.add(identity.id, options.bytes.length).catch(error => logError("relay_quota_add", error)),
           routeUsed(id, resource![1]!, "relay", directError),
         ]);
       }
@@ -314,19 +316,20 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         : request.method === "GET" && request.headers.get("sec-fetch-site") === "same-origin" ? new URL(request.url).origin
         : agentDirect ? "" : null;
       let ticket: DirectChunkTicket | undefined;
+      const trace: PortTrace = {};
       let direct_missing: string | undefined, direct_wait_ms: number | undefined;
       if (direct && wantsDirect && response.ok && (identity.authKind !== "agent" || agentDirect) && origin !== null && stored.codespace_name
         && "stage" in payload && payload.stage === "uploading" && "source" in payload && payload.source === "upload" && "id" in payload) {
         const asked = Date.now();
         try {
           const answer = await direct({ userId: identity.id, phoneId: id, codespaceName: stored.codespace_name, operationId: String(payload.id), origin,
-            totalBytes: Number("totalBytes" in payload && payload.totalBytes || totalBytes), boot: stored.android_started_at });
+            totalBytes: Number("totalBytes" in payload && payload.totalBytes || totalBytes), boot: stored.android_started_at, trace });
           if ("missing" in answer) direct_missing = answer.missing; else ticket = answer;
-        } catch (error) { direct_missing = "error"; console.error("[direct-ticket] failed", error); }
+        } catch (error) { direct_missing = "error"; logError("direct_ticket", error); }
         direct_wait_ms = Date.now() - asked;
         if (ticket && request.method === "GET" && logLateTicket && "bytesReceived" in payload && payload.bytesReceived === 0) {
           try { await logLateTicket({ phoneId: id, operationId: String(payload.id) }); }
-          catch (error) { console.error("[install-log] late ticket write failed", error); }
+          catch (error) { logError("install_late_ticket_write", error); }
         }
       }
       if (response.ok && route === "app-installs" && request.method === "POST" && "id" in payload) {
@@ -354,13 +357,13 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         const path = options.json?.source === "url" ? "url" : cached ? "cached" : ticket ? "direct" : "relay";
         const name = options.json?.source === "url" ? new URL(String(options.json.url)).hostname : String(options.json?.filename ?? "");
         await safeLog({ userId: identity.id, phoneId: id, message: `APK install started: ${name}${totalBytes ? ` (${Math.ceil(totalBytes / 1048576)} MB)` : ""} via ${path}`,
-          meta: { operation_id: String(payload.id), source: options.json?.source, path, total_bytes: totalBytes || null, ...(direct_missing ? { direct_missing } : {}), ...(direct_wait_ms === undefined ? {} : { direct_wait_ms }), ...(path === "direct" && mayIgnoreTicket ? { unasked_direct: true } : {}) } });
+          meta: { operation_id: String(payload.id), source: options.json?.source, path, total_bytes: totalBytes || null, ...(direct_missing ? { direct_missing } : {}), ...(direct_wait_ms === undefined ? {} : { direct_wait_ms, direct_port: trace }), ...(path === "direct" && mayIgnoreTicket ? { unasked_direct: true } : {}) } });
       }
       if (response.ok && resource?.[2] === "complete" && request.headers.get("x-emuly-upload-path") === "gh_ssh") {
         await routeUsed(id, resource[1]!, "gh_ssh", request.headers.get("x-emuly-direct-error"));
       }
-      const fallback = ticket && askedDirect && createAllowance && uploads ? { relay: relayFallback(createAllowance, uploads) } : {};
-      return Response.json(ticket ? { ...payload, direct: ticket, ...fallback } : payload,
+      const fallback = askedDirect && createAllowance && uploads ? { relay: relayFallback(createAllowance, uploads) } : {};
+      return Response.json(ticket || fallback.relay ? { ...payload, ...(ticket ? { direct: ticket } : {}), ...fallback } : payload,
         { status: response.ok && route === "app-installs" && request.method === "POST" ? 202 : response.status, headers });
     } catch (error) {
       // The claim named an operation the runner never created. Holding it would block
