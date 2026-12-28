@@ -17,6 +17,7 @@ Full results: [performance report, 22 December 2026](reports/performance-2026-12
 | Compress `system.img` and `vendor.img` (qcow2) in the prebuild | No gain: median 73.6 s, against 71.5 s (4 runs each) | A boot reads about 780 MB, not 1,145 MB, but the time stays the same. It works, and it makes the saved copy 3 GB smaller, so it can still be useful for storage cost |
 | Send GitHub's session cookie to the public port | No gain: about 235 ms with it and 175 ms without it (14 calls each) | The public port has no token check to skip |
 | Make screenshots smaller on the host, not in Android | Not built: about 0.3 s, and only on photo-like screens | Files also grow by 5 to 15% |
+| Send screenshots as JPEG (quality 90, full color) | Not built: 32% smaller on average, but larger than the PNG on 3 of 8 screens | Flat screens compress better as PNG, and JPEG changes pixels. Lossless WebP is about 50% smaller with the same pixels, so `?format=webp` uses that |
 | Release the boot lock 10 s after the emulator starts | Harmful: a second emulator started on the same disk | On a cold disk the emulator needs more than 10 s to become qemu. The lock must wait for qemu |
 | Find a ready-made tool for the slow Codespaces disk | None found | The disk is GitHub's own network image (`csfs-fuse`). ureadahead, eStargz and Nydus use ideas that we can copy |
 
