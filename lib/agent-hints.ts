@@ -55,6 +55,10 @@ export const HINTS = {
   use_timeline: "Recording a test? Start it with {\"timeline\":true} (CLI: --timeline). The stop reply then lists what changed on the screen "
     + "after each tap, with times, so you need not watch the video. The app's text goes into that log; \"timeline_text\":false leaves it out. "
     + "Use it next time, no need to record again. emuly-playbook references/tasks/screenshots.md.",
+  use_slower_poll: "This answer has not changed in your last 10 calls, and no phone is running. Ask at most once a minute. "
+    + "To wait for one phone: GET /v1/phones/<id>?wait_for=ready&timeout_s=60 replies when it is ready. More equal calls get a 60 s wait (429).",
+  use_live_feed: "You take many screenshots. If you must see each change fast, POST /v1/phones/<id>/stream-ticket gives the live screen as video, "
+    + "with a new frame every 33 ms. emuly-playbook references/tasks/live-feed.md. For your own checks, ?scale=0.5 is smaller. For normal tests, continue as you are.",
 } as const;
 export type HintCode = keyof typeof HINTS;
 export type Hint = { code: HintCode; message: string };
@@ -71,22 +75,26 @@ const FALLBACK_MS = 2 * 60_000;
 const isRelayStart = (request: Request) => request.method === "PUT" && request.headers.get("x-upload-offset") === "0"
   && /^\/v1\/phones\/[^/]+\/app-installs\/[^/]+\/content\/?$/.test(new URL(request.url).pathname);
 const MAX_CALLERS = 5_000;
+/** More screenshots than this in one minute: use_live_feed. It is only a tip, because an agent may need each picture. */
+const SHOTS_PER_MINUTE = 20;
+const isScreenshot = (request: Request) => request.method === "GET" && /^\/v1\/phones\/[^/]+\/screenshot\/?$/.test(new URL(request.url).pathname);
 const BODY_LIMIT = 64 * 1024;
 
 /**
  * `begin` runs before the route and returns `finish`, which adds hint headers or a `hints` field
  * to the reply. `finish` returns the same response when there is nothing to add.
  */
-export type HintBox = { begin(request: Request): (response: Response) => Promise<Response> };
+/** `extra` is a hint that the caller of `finish` found itself (lib/repeat-guard.ts). */
+export type HintBox = { begin(request: Request): (response: Response, extra?: HintCode) => Promise<Response> };
 
 export function createHintBox(now: () => number = Date.now): HintBox {
   // caller -> owed codes and when each code last went out in JSON.
-  const callers = new Map<string, { owed: Set<HintCode>; sentAt: Map<HintCode, number>; uploads: number[]; directAt?: number }>();
+  const callers = new Map<string, { owed: Set<HintCode>; sentAt: Map<HintCode, number>; uploads: number[]; shots: number[]; directAt?: number }>();
 
   function stateOf(caller: string) {
     let state = callers.get(caller);
     if (!state) {
-      state = { owed: new Set(), sentAt: new Map(), uploads: [] };
+      state = { owed: new Set(), sentAt: new Map(), uploads: [], shots: [] };
       callers.set(caller, state);
       if (callers.size > MAX_CALLERS) callers.delete(callers.keys().next().value!);
     }
@@ -107,11 +115,11 @@ export function createHintBox(now: () => number = Date.now): HintBox {
     return hints;
   }
 
-  async function finish(caller: string, request: Request, response: Response, sent?: AdbBody): Promise<Response> {
+  async function finish(caller: string, request: Request, response: Response, sent?: AdbBody, extra?: HintCode): Promise<Response> {
     // A 401 means the Bearer value is not a real key. Keep it out of the Map, so random values
     // cannot push real callers out (MAX_CALLERS) and reset their limit.
     if (response.status === 401) return response;
-    let trigger = triggerOf(request, response, sent) ?? loopOf(caller, request, response) ?? await timelineOf(request, response);
+    let trigger = extra ?? triggerOf(request, response, sent) ?? loopOf(caller, request, response) ?? shotsOf(caller, request, response) ?? await timelineOf(request, response);
     // `emuly install` sends a small APK through /adb itself. Telling it to use `emuly install` is noise.
     if (trigger === "use_app_installs" && isCli(request.headers.get("x-emuly-client"))) trigger = undefined;
     if (trigger) owe(caller, trigger);
@@ -136,6 +144,14 @@ export function createHintBox(now: () => number = Date.now): HintBox {
     return state.uploads.length >= 2 ? "use_dev_loop" : undefined;
   }
 
+  /** Many screenshots in one minute. */
+  function shotsOf(caller: string, request: Request, response: Response): HintCode | undefined {
+    if (!response.ok || !isScreenshot(request)) return undefined;
+    const state = stateOf(caller), at = now();
+    state.shots = [...state.shots.filter(time => at - time < 60_000), at];
+    return state.shots.length > SHOTS_PER_MINUTE ? "use_live_feed" : undefined;
+  }
+
   /** Adds the caller's owed hints to a JSON object reply. */
   async function flushOwed(caller: string, response: Response): Promise<Response> {
     if (!callers.get(caller)?.owed.size) return response;
@@ -149,7 +165,7 @@ export function createHintBox(now: () => number = Date.now): HintBox {
       const caller = callerKey(request);
       if (!caller) return async response => response;
       const sent = readAdbBody(request);
-      return async response => finish(caller, request, response, notedArgs.has(request) ? { args: notedArgs.get(request) } : await sent);
+      return async (response, extra) => finish(caller, request, response, notedArgs.has(request) ? { args: notedArgs.get(request) } : await sent, extra);
     },
   };
 }

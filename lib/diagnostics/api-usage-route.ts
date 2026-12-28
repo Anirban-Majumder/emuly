@@ -4,7 +4,9 @@ import { asyncDb } from "../data/async-db";
 import { apiPatterns, createApiUsage, errorOf, type ApiPattern } from "./api-usage";
 import { meterBytes } from "./meter-bytes";
 import { withAgentHelp } from "../agent-help";
-import { createHintBox } from "../agent-hints";
+import { createHintBox, type HintCode } from "../agent-hints";
+import { createRepeatGuard, type Repeat } from "../repeat-guard";
+import { getUser } from "../auth/auth";
 import { env } from "../env";
 import { skillUpdate, withSkillUpdate } from "../skill-update";
 import { SKILL_NAME, skillVersion } from "../agent-runbook";
@@ -13,6 +15,7 @@ import { SKILL_NAME, skillVersion } from "../agent-runbook";
 // after the response is sent, so a request never waits for it.
 const usage = createApiUsage(asyncDb, task => { if (process.env.VERCEL) waitUntil(task); });
 const hints = createHintBox();
+const repeats = createRepeatGuard();
 
 /**
  * Wraps a /v1 route handler to count the call anonymously (see api-usage.ts).
@@ -22,13 +25,20 @@ const hints = createHintBox();
 export function withApiUsage<C>(route: (request: Request, context: C) => Response | Promise<Response>) {
   // Every JSON error also gets agent help (lib/agent-help.ts): a fix, retry limits and the CLI install.
   const handler = async (request: Request, context: C) => {
-    let finishHints = async (response: Response) => response;
+    let finishHints = async (response: Response, _extra?: HintCode) => response;
     try { finishHints = hints.begin(request); } catch { /* no hints */ }
+    // A script that repeats the same call for the same answer waits here (lib/repeat-guard.ts).
+    let blocked: Response | undefined;
+    try { blocked = repeats.blocked(request); } catch { /* no limit */ }
+    if (blocked) return blocked;
     const response = await route(request, context);
+    let repeat: Repeat = { tip: false };
+    try { repeat = await repeats.seen(request, response); } catch { /* no limit */ }
+    if (repeat.report) recordRepeat(repeat.report);
     let helped = response;
     try { helped = await withAgentHelp(response, request, env.baseUrl); } catch { /* keep the reply */ }
     // Advice when the agent works the slow way (lib/agent-hints.ts).
-    try { helped = await finishHints(helped); } catch { /* keep the reply */ }
+    try { helped = await finishHints(helped, repeat.tip ? "use_slower_poll" : undefined); } catch { /* keep the reply */ }
     // An old skill that sends its version hears about the update on any /v1 call (lib/skill-update.ts).
     let final = helped;
     try { final = await withSkillUpdate(helped, request, skillVersion(), env.baseUrl, SKILL_NAME); } catch { /* keep the reply */ }
@@ -67,6 +77,18 @@ export function withApiUsage<C>(route: (request: Request, context: C) => Respons
     } catch { /* Counting never changes the response. */ }
     return meterBytes(request, response, (bytesIn, bytesOut) => usage.bytes(request.method, pathname, bytesIn, bytesOut));
   };
+}
+
+/**
+ * One row in `events` when a caller's cooldown starts, so an admin can see who repeats which call:
+ * SELECT user_id, ts, meta FROM events WHERE kind = 'api.repeat'. It has no phone, so no phone log shows it.
+ * It runs in the background. A failed write is ignored.
+ */
+function recordRepeat({ path, count }: { path: string; count: number }) {
+  const work = getUser().then(user => user && asyncDb().execute({
+    sql: "INSERT INTO events (user_id, ts, kind, message, meta) VALUES (?, ?, 'api.repeat', 'The same call got the same answer again and again', ?)",
+    args: [user.id, new Date().toISOString(), JSON.stringify({ command: path, count })] })).then(() => undefined, () => undefined);
+  if (process.env.VERCEL) waitUntil(work);
 }
 
 /**

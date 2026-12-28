@@ -209,3 +209,15 @@ test("a recording that ends without a timeline gets one hint, at the stop", asyn
   assert.deepEqual(await codes("stop", off), ["use_timeline"]);
   assert.equal(await codes("stop", off), undefined, "once in 10 minutes");
 });
+
+test("the caller's own hint goes into the reply, and over 20 screenshots a minute get the live feed tip", async () => {
+  let now = 0;
+  const box = createHintBox(() => now);
+  const listed = await box.begin(new Request(`${base}/v1/phones`, { headers: key }))(json({ phones: [] }), "use_slower_poll");
+  assert.equal((await listed.json()).hints[0].code, "use_slower_poll");
+  const shoot = async () => { now += 1_000; return (await box.begin(new Request(`${base}/v1/phones/p1/screenshot`, { headers: key }))(png())).headers.get("x-emuly-hint"); };
+  for (let i = 0; i < 20; i++) assert.equal(await shoot(), null);
+  assert.equal(await shoot(), "use_live_feed");
+  now += 60_000;
+  assert.equal(await shoot(), null);
+});

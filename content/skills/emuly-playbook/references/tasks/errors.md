@@ -258,6 +258,9 @@ Too many requests. Wait `retry_after` seconds. To wait for a phone, use
 For "Two installations are already active", two other phones on the account have an active install. List the
 phones (`fix`) and read `GET /v1/phones/<id>/app-installs` on each other running phone. Wait for one to end, or
 cancel one only if you started it or the user agrees. Then send the install again.
+For "This answer has not changed", you asked for the phone list or one phone many times while no phone was running.
+Only that call waits, for 60 seconds. Other calls work, and starting a phone ends the wait. If a script or a loop
+makes these calls, stop it or ask at most once a minute.
 
 ## recording_busy
 A recording runs. Read it (`fix`). Stop it only if you started it. Do not stop the user's recording.
