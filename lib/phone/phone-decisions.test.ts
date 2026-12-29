@@ -95,13 +95,13 @@ async function pendingStart(t: TestContext, then: string[], options?: Options, r
 for (const [name, stop] of [
   ["stop", f => f.service.stop(1, PHONE)], ["requestStop", f => f.service.requestStop(1, PHONE)],
   ["stopAll", f => f.service.stopAll(1)], ["autoStop", f => f.service.autoStop(1, PHONE)], ["idleStop", f => f.service.idleStop(1, PHONE)],
-] as [string, (f: Fixture) => Promise<unknown>][]) test(`${name} right after a start waits until GitHub leaves Shutdown, then stops the codespace`, async t => {
+] as [string, (f: Fixture) => Promise<unknown>][]) test(`${name} right after a start waits until the codespace is up, then stops it`, async t => {
   let setups = 0;
-  const f = await pendingStart(t, ["Shutdown", "Starting"], { setup: async () => { setups++; return "working"; } });
+  const f = await pendingStart(t, ["Queued", "Starting", "Available"], { setup: async () => { setups++; return "working"; } });
   await stop(f);
   await f.stopped();
   assert.equal(f.count("stop"), 1, "GitHub got the stop");
-  assert.equal(f.polls(), 2);
+  assert.equal(f.polls(), 3, "GitHub ignores a stop before Available");
   assert.equal(f.phone().state, "stopping");
   assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM runs").get()?.n, 1, "the hours of the short run count");
   assert.equal(f.events().filter(message => message === "stop accepted").length, 1);
@@ -159,6 +159,19 @@ test("a start that GitHub never carries out ends as stopped, and a late reply do
   assert.equal(f.phone().state, "stopped");
 });
 
+for (const [github, stopsAt] of [["Queued", 120 * SECOND], ["Starting", 120 * SECOND], ["Unavailable", SECOND], ["Available", SECOND]] as const) {
+  test(`GitHub stays in ${github} after a start: the stop is sent ${stopsAt} ms after the start`, async t => {
+    const f = await pendingStart(t, []);
+    f.codespaces.get(CODESPACE)!.state = github;
+    let sentAt = 0;
+    f.answers.stop = () => { sentAt = f.now(); return undefined; };
+    await f.service.stop(1, PHONE);
+    // The wait ends at the first 3 s poll at or after the limit.
+    assert.ok(sentAt - Date.parse(at(0)) >= stopsAt && sentAt - Date.parse(at(0)) < stopsAt + POLL, String(sentAt - Date.parse(at(0))));
+    assert.equal(f.phone().state, "stopping");
+  });
+}
+
 test("a stop that waits for a start sends no stop when GitHub shuts the codespace down", async t => {
   const f = await pendingStart(t, ["ShuttingDown"]);
   await f.service.stop(1, PHONE);
@@ -170,7 +183,7 @@ for (const { failures, status, stops } of [
   { failures: 2, status: 503, stops: 1 }, { failures: 3, status: 503, stops: 0 },
   { failures: 1, status: 403, stops: 0 }, { failures: 1, status: 429, stops: 0 },
 ]) test(`${failures} failed GitHub read(s) with status ${status} while a stop waits: ${stops ? "the stop goes on" : "it fails, keeps the start visible, and the next stop works"}`, async t => {
-  const f = await pendingStart(t, ["Shutdown", "Shutdown", "Shutdown", "Starting"], { runner: async () => Response.json({ stopped: true }) });
+  const f = await pendingStart(t, ["Shutdown", "Shutdown", "Shutdown", "Available"], { runner: async () => Response.json({ stopped: true }) });
   let reads = 0;
   f.answers.get = () => ++reads > 1 && reads <= 1 + failures ? refusal(status, "Service unavailable")() : undefined;
   if (!stops) {
@@ -188,7 +201,7 @@ for (const { failures, status, stops } of [
 });
 
 test("only failed reads in a row end the wait of a stop", async t => {
-  const f = await pendingStart(t, ["Shutdown", "Shutdown", "Shutdown", "Shutdown", "Shutdown", "Starting"]);
+  const f = await pendingStart(t, ["Shutdown", "Shutdown", "Shutdown", "Shutdown", "Shutdown", "Available"]);
   let reads = 0;
   f.answers.get = () => [2, 3, 5, 6].includes(++reads) ? refusal(503, "Service unavailable")() : undefined;
   await f.service.stop(1, PHONE);
@@ -197,7 +210,7 @@ test("only failed reads in a row end the wait of a stop", async t => {
 });
 
 test("a second start that GitHub refuses does not hide that the first start is pending", async t => {
-  const f = await pendingStart(t, ["Starting"]);
+  const f = await pendingStart(t, ["Available"]);
   f.answers.start = refusal(409, "Codespace is starting");
   await assert.rejects(f.service.start(1, PHONE), /Codespace is starting/);
   await f.service.sync(1);
@@ -208,7 +221,7 @@ test("a second start that GitHub refuses does not hide that the first start is p
 });
 
 test("a stop waits also when GitHub answered the start with Starting and then reports Shutdown", async t => {
-  const f = await pendingStart(t, ["Shutdown", "Starting"], {}, "Starting");
+  const f = await pendingStart(t, ["Shutdown", "Available"], {}, "Starting");
   assert.equal(f.phone().state_detail, null);
   const stopping = f.service.stop(1, PHONE);
   await stopping;
@@ -272,13 +285,13 @@ test("stopAll stops a running phone before it waits for a phone that starts", as
   const f = await pendingStart(t, [], { sleep: async ms => { if (ms !== POLL || ++polls > 5) await new Promise(() => {}); } });
   f.add("Available", { state: "running", last_started_at: at(-MINUTE) }, "phone-bbbb", "space-bbbb");
   const order: string[] = [];
-  f.answers.stop = () => { order.push(polls ? "after a wait" : "at once"); f.codespaces.get(CODESPACE)!.state = "Starting"; return undefined; };
+  f.answers.stop = () => { order.push(polls ? "after a wait" : "at once"); f.codespaces.get(CODESPACE)!.state = "Available"; return undefined; };
   assert.deepEqual(await f.service.stopAll(1), { stopped: 2, errors: [] });
   assert.deepEqual(order, ["at once", "after a wait"]);
 });
 
 test("a stop that loses the phone lease while it waits stops nothing", async t => {
-  const f = await pendingStart(t, ["Starting"]);
+  const f = await pendingStart(t, ["Available"]);
   let reads = 0;
   f.answers.get = () => {
     if (++reads === 2) f.sqlite.exec(`UPDATE coordination_leases SET owner = 'another server' WHERE resource = 'phone:${PHONE}:busy'`);

@@ -671,7 +671,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       if (step === "already") {
         await apply(userId, id, current, "emuly", { by: "stop" });
       } else {
-        // While a start is pending, GitHub's Shutdown says nothing about the phone, so it is not applied.
+        // While a start is pending, the state on GitHub says nothing about the stop, so it is not applied.
         if (step === "request") await apply(userId, id, current, "reconciled", { by: "stop" });
         const finish = async () => {
           if (step === "request" || await pendingStartNeedsStop(userId, id, stored, lock)) {
@@ -715,8 +715,9 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
   }
 
   /**
-   * GitHub accepted a start but still reports Shutdown. Wait until the codespace starts, then return true: it
-   * needs a stop. False: GitHub stops it, or did not start it in START_GRACE_MS. The caller holds the phone lease.
+   * GitHub accepted a start, but the codespace is not up yet. Wait until it is Available, then return true: it needs
+   * a stop. After START_GRACE_MS, true also for a slow start, and false for Shutdown: GitHub did not start it. False
+   * also when GitHub already stops it. The caller holds the phone lease.
    */
   async function pendingStartNeedsStop(userId: number, id: string, stored: StoredPhone, lock: HeldLease) {
     for (let errors = 0; ;) {

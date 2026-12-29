@@ -94,12 +94,17 @@ function startedRecently(phone: Pick<LifecyclePhone, "state" | "last_started_at"
     && now - Date.parse(phone.last_started_at) < START_GRACE_MS;
 }
 /**
- * The next step of an accepted stop. "wait": GitHub accepted a start but still reports Shutdown. A stop
- * now would do nothing, and the codespace would then start. "already": GitHub stops it, so send no stop.
+ * The states of a wake before Available. GitHub accepts a stop in Queued but ignores it (measured 29 Dec 2026, 2 of 2).
+ * Not the states of a new codespace, which take longer: the hours budget stops phones in turn, and must not wait for one.
+ */
+const NOT_UP_YET: readonly string[] = ["Shutdown", "Queued", "Starting"];
+/**
+ * The next step of an accepted stop. "wait": a start is on its way. A stop now would do nothing, and the
+ * codespace would then start. "already": GitHub stops it, so send no stop.
  * It does not read state_detail: another write can replace that text while the start is still pending.
  */
 export function decideStop(phone: Pick<LifecyclePhone, "state" | "last_started_at">, codespaceState: string, now: number): "wait" | "already" | "request" {
-  if (codespaceState === "Shutdown" && startedRecently(phone, now)) return "wait";
+  if (NOT_UP_YET.includes(codespaceState) && startedRecently(phone, now)) return "wait";
   return ["Shutdown", "ShuttingDown"].includes(codespaceState) ? "already" : "request";
 }
 /** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
