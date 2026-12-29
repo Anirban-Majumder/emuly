@@ -1,0 +1,344 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { at, CODESPACE, PHONE, phoneServiceFixture } from "./phone-service-fixture.ts";
+import type { SetupResult } from "./phone-setup.ts";
+
+/*
+ * When the phone service starts, stops, retries or waits: repeated requests, late provider updates and
+ * recovery after a failure. Each limit is a literal here on purpose, with one case on each side, so a
+ * change of a limit or of `<` to `<=` fails a test.
+ */
+const SECOND = 1_000, MINUTE = 60_000;
+type Options = Parameters<typeof phoneServiceFixture>[0];
+
+function fixture(t: TestContext, options?: Options) {
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "warn", () => {});
+  const f = phoneServiceFixture(options);
+  t.after(f.close);
+  return f;
+}
+const refusal = (status: number, message: string) => () => Response.json({ message }, { status });
+const setupResult = (state: SetupResult["state"]): SetupResult => ({ state, cursor: 0, progress: [], freshness: "observed" });
+/** GitHub accepts a start but still reports this state. */
+const startsAs = (state: string) => () => Response.json({ id: 41, name: CODESPACE, state });
+
+// Delayed provider updates
+
+for (const [elapsed, expected] of [[2 * MINUTE - 1, "booting"], [2 * MINUTE, "stopped"]] as const) {
+  test(`GitHub still reports Shutdown ${elapsed} ms after a start: the phone is ${expected}`, async t => {
+    const f = fixture(t);
+    f.add("Shutdown");
+    f.answers.start = startsAs("Shutdown");
+    await f.service.start(1, PHONE);
+    f.advance(elapsed);
+    await f.service.sync(1);
+    assert.equal(f.phone().state, expected);
+  });
+}
+
+for (const [elapsed, expected] of [[3 * MINUTE - 1, "stopping"], [3 * MINUTE, "booting"]] as const) {
+  test(`GitHub reports Available ${elapsed} ms after a stop: the phone is ${expected}`, async t => {
+    const f = fixture(t);
+    f.add("Available", { state: "running", last_started_at: at(-MINUTE) });
+    await f.service.stop(1, PHONE);
+    f.advance(elapsed);
+    await f.service.sync(1);
+    assert.equal(f.phone().state, expected);
+  });
+}
+
+const POLL = 3 * SECOND;
+for (const [name, polls, github, state] of [
+  ["ends after 120 s, so the start goes to a stopped codespace", 40, "Shutdown", "booting"],
+  ["is longer than 120 s, so Emuly asks for the start anyway", 41, "ShuttingDown", "stopping"],
+] as const) test(`a start while GitHub is shutting down: the shutdown ${name}`, async t => {
+  let waits = 0;
+  // Only the shutdown wait uses 3 s. The start watch that follows stays parked.
+  const f = fixture(t, { sleep: ms => ms === POLL ? (waits++, Promise.resolve()) : new Promise(() => {}) });
+  f.add("ShuttingDown");
+  f.answers.get = () => { if (waits === polls) f.codespaces.get(CODESPACE)!.state = "Shutdown"; return undefined; };
+  let startedFrom = "";
+  f.answers.start = () => { startedFrom = f.codespaces.get(CODESPACE)!.state; return startsAs(startedFrom)(); };
+  await f.service.start(1, PHONE);
+  assert.equal(waits, 40);
+  assert.equal(startedFrom, github);
+  assert.equal(f.phone().state, state);
+});
+
+// Repeated requests
+
+for (const [github, starts, startedAt] of [
+  ["Shutdown", 2, at(5 * SECOND)], ["Starting", 1, at(0)], ["Available", 1, at(0)],
+] as const) test(`a second start while GitHub reports ${github} sends ${starts} start request(s) in total`, async t => {
+  const f = fixture(t);
+  f.add("Shutdown");
+  f.answers.start = () => { f.codespaces.get(CODESPACE)!.state = github; return startsAs(github)(); };
+  await f.service.start(1, PHONE);
+  f.advance(5 * SECOND);
+  await f.service.start(1, PHONE);
+  assert.equal(f.count("start"), starts);
+  assert.equal(f.phone().state, "booting");
+  assert.equal(f.phone().last_started_at, startedAt);
+  assert.equal(f.events().filter(message => message === "start accepted").length, 2);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM runs").get()?.n, github === "Shutdown" ? 0 : 1);
+});
+
+test("a second stop while the phone is stopping does nothing, and a start is refused until it stops", async t => {
+  const f = fixture(t);
+  f.add("Available", { state: "running", last_started_at: at(-MINUTE) });
+  await f.service.stop(1, PHONE);
+  const calls = f.calls.length, events = f.events();
+  assert.equal(await f.service.stop(1, PHONE), PHONE);
+  await assert.rejects(f.service.start(1, PHONE), /still stopping/);
+  assert.equal(f.calls.length, calls, "no GitHub call");
+  assert.deepEqual(f.events(), events);
+  assert.equal(f.count("stop"), 1);
+});
+
+for (const github of ["Shutdown", "ShuttingDown"]) test(`a stop when GitHub already reports ${github} sends no stop request`, async t => {
+  const f = fixture(t);
+  f.add(github, { state: "running", last_started_at: at(-MINUTE) });
+  await f.service.stop(1, PHONE);
+  assert.equal(f.count("stop"), 0);
+  assert.equal(f.phone().state, github === "Shutdown" ? "stopped" : "stopping");
+  assert.equal(f.events().at(-1), "stop accepted");
+});
+
+test("start and stop are refused before GitHub for a phone with no codespace and for a phone in Keep it", async t => {
+  const f = fixture(t);
+  f.add("Shutdown", { state: "error" }, "phone-bbbb", "pending:phone-bbbb");
+  f.add("Shutdown");
+  f.sqlite.prepare("INSERT INTO phone_keeps (phone_id, phase, requested_at) VALUES (?, 'starting', ?)").run(PHONE, at(0));
+  for (const request of [f.service.start, f.service.stop]) {
+    await assert.rejects(request(1, "phone-bbbb"), /has no codespace yet\. Create a new phone/);
+    await assert.rejects(request(1, PHONE), /Keep it is in progress/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual([...f.events(), ...f.events("phone-bbbb")], []);
+});
+
+// Setup
+
+test("a failed setup runs again after 10 minutes, not before, and a success then clears the failure", async t => {
+  let runs = 0;
+  const f = fixture(t, { setup: async () => { if (++runs === 1) throw new Error("apt failed"); return "ready"; } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  const sync = async () => { await f.service.sync(1); await f.settled(); };
+  await sync();
+  f.advance(10 * MINUTE - 1);
+  await sync();
+  assert.equal(runs, 1);
+  assert.match(String(f.phone().state_detail), /^Phone setup failed\..*10 minutes\.$/);
+  f.advance(1);
+  await sync();
+  assert.equal(runs, 2);
+  assert.equal(f.phone().state, "running");
+  assert.equal(f.phone().state_detail, null);
+  assert.deepEqual(f.events().filter(message => message.startsWith("Phone ")),
+    ["Phone setup started", "Phone setup failed.", "Phone setup started", "Phone runner ready"]);
+});
+
+test("a setup that still works is checked again after 20 seconds, not before", async t => {
+  let runs = 0;
+  const f = fixture(t, { setup: async () => { runs++; return "working"; } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  const sync = async () => { await f.service.sync(1); await f.settled(); };
+  await sync();
+  const chained = runs;
+  f.advance(20 * SECOND - 1);
+  await sync();
+  assert.equal(runs, chained);
+  f.advance(1);
+  await sync();
+  assert.equal(runs, chained + 1);
+});
+
+const STUCK = "Phone setup did not finish in 30 minutes. Emuly stopped the codespace. Start the phone to try again.";
+const GAVE_UP = "Phone setup failed for 1 hour. Emuly stopped the codespace. Start the phone to try again.";
+const INSTALLING = "Installing Android and starting the runner. The first setup takes several minutes.";
+const RETRYING = "Phone setup failed. Emuly tries again in about 10 minutes.";
+for (const { setup, startedAt, now, detail } of [
+  { setup: "working", startedAt: at(0), now: 30 * MINUTE - 1, detail: INSTALLING },
+  { setup: "working", startedAt: at(0), now: 30 * MINUTE, detail: STUCK },
+  { setup: "failed", startedAt: at(0), now: 30 * MINUTE, detail: RETRYING },
+  { setup: "failed", startedAt: at(0), now: 60 * MINUTE - 1, detail: RETRYING },
+  { setup: "failed", startedAt: at(0), now: 60 * MINUTE, detail: GAVE_UP },
+  // With no readable start time there is no age, so Emuly does not give up.
+  { setup: "working", startedAt: null, now: 90 * MINUTE, detail: INSTALLING },
+  { setup: "failed", startedAt: "not a time", now: 90 * MINUTE, detail: RETRYING },
+] as const) test(`setup is ${setup} ${now} ms after a start at ${startedAt}: ${detail}`, async t => {
+  const f = fixture(t, { setup: async () => setupResult(setup) });
+  f.add("Available", { state: "booting", last_started_at: startedAt });
+  f.advance(now);
+  await f.service.sync(1);
+  await f.settled();
+  const gaveUp = detail === STUCK || detail === GAVE_UP;
+  assert.equal(f.phone().state, gaveUp ? "error" : "booting");
+  assert.equal(f.phone().state_detail, detail);
+  assert.equal(f.count("stop"), gaveUp ? 1 : 0);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM phone_setup_attempts").get()?.n, gaveUp ? 0 : 1);
+  if (gaveUp) assert.equal(f.events().at(-1), detail.replace(" Start the phone to try again.", ""));
+});
+
+test("a phone whose setup gave up starts again with a new setup", async t => {
+  let result: "failed" | "ready" = "failed";
+  const f = fixture(t, { setup: async () => setupResult(result) });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  f.advance(60 * MINUTE);
+  await f.service.sync(1);
+  await f.settled();
+  assert.equal(f.phone().state, "error");
+  f.codespaces.get(CODESPACE)!.state = "Shutdown";
+  result = "ready";
+  await f.service.start(1, PHONE);
+  await f.settled();
+  assert.equal(f.phone().state, "running");
+  assert.equal(f.phone().last_started_at, at(60 * MINUTE));
+});
+
+test("a refused start leaves the phone stopped with GitHub's reason, and the next start works", async t => {
+  const f = fixture(t);
+  f.add("Shutdown");
+  f.answers.start = refusal(402, "Payment required");
+  await assert.rejects(f.service.start(1, PHONE), /Payment required/);
+  assert.equal(f.phone().state, "stopped");
+  assert.equal(f.phone().state_detail, "Payment required");
+  delete f.answers.start;
+  await f.service.start(1, PHONE);
+  assert.equal(f.phone().state, "booting");
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM runs").get()?.n, 1);
+});
+
+// Android boot
+
+for (const { boot, health, elapsed, expected } of [
+  { boot: "breaks", health: { booted: false }, elapsed: 15 * MINUTE - 1, expected: "booting" },
+  { boot: "breaks", health: { booted: false }, elapsed: 15 * MINUTE, expected: "failed" },
+  { boot: "breaks", health: { booted: true }, elapsed: 15 * MINUTE, expected: "ready" },
+  { boot: "breaks", health: undefined, elapsed: 0, expected: "failed" },
+  { boot: "says no", health: { booted: false }, elapsed: 0, expected: "failed" },
+]) test(`/boot ${boot}, /health ${health ? `says booted: ${health.booted}` : "breaks"}, ${elapsed} ms after the boot started: ${expected}`, async t => {
+  const f = fixture(t, { runner: async (_user, _id, path) => {
+    if (path === "/boot" && boot === "says no") return Response.json({ booted: false });
+    if (path === "/health" && health) return Response.json(health);
+    throw new Error("runner is gone");
+  } });
+  f.add("Available", { state: "running", android_state: "booting", android_started_at: at(0) });
+  f.advance(elapsed);
+  await f.service.bootNow(1, PHONE);
+  assert.equal(f.phone().android_state, expected);
+});
+
+for (const [android, leaseHeld, boots] of [
+  ["idle", false, 1], ["booting", false, 1], ["booting", true, 0], ["ready", false, 0], ["failed", false, 0], ["stopping", false, 0],
+] as const) test(`sync of a running phone with Android ${android}${leaseHeld ? " and a boot in progress" : ""} starts ${boots} boot(s)`, async t => {
+  let started = 0;
+  const f = fixture(t, { runner: async () => { started++; return Response.json({ booted: true }); } });
+  f.add("Available", { state: "running", android_state: android, last_started_at: at(-MINUTE) });
+  if (leaseHeld) f.sqlite.exec(`INSERT INTO coordination_leases (resource, owner, expires_at) VALUES ('boot:${PHONE}', 'another server', 9e15)`);
+  await f.service.sync(1);
+  if (!leaseHeld) await f.settled();
+  assert.equal(started, boots);
+});
+
+// Keep it
+
+for (const [elapsed, starts] of [[MINUTE - 1, 1], [MINUTE, 2]] as const) {
+  test(`${elapsed} ms after a refused Keep it start, a sync brings the start requests to ${starts}`, async t => {
+    const f = fixture(t);
+    f.add("Shutdown");
+    f.answers.start = refusal(402, "Payment required");
+    await assert.rejects(f.service.keep(1, PHONE), /Payment required/);
+    f.advance(elapsed);
+    await f.service.sync(1);
+    assert.equal(f.count("start"), starts);
+  });
+}
+
+for (const { requestedAt, elapsed, dropped } of [
+  { requestedAt: at(0), elapsed: 30 * MINUTE - 1, dropped: false },
+  { requestedAt: at(0), elapsed: 30 * MINUTE, dropped: true },
+  { requestedAt: "not a time", elapsed: 0, dropped: true },
+]) test(`a Keep it from ${requestedAt} is ${dropped ? "dropped" : "tried again"} after ${elapsed} ms`, async t => {
+  const f = fixture(t);
+  f.add("Shutdown");
+  f.sqlite.prepare("INSERT INTO phone_keeps (phone_id, phase, requested_at) VALUES (?, 'starting', ?)").run(PHONE, requestedAt);
+  f.advance(elapsed);
+  await f.service.sync(1);
+  assert.equal(f.count("start"), dropped ? 0 : 1);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM phone_keeps").get()?.n, dropped ? 0 : 1);
+  assert.equal(f.events().includes("Keep it stopped after 30 minutes without finishing."), dropped);
+});
+
+for (const { phase, github, call, left, message } of [
+  { phase: "starting", github: "Shutdown", call: "start", left: "starting", message: "Keep it: start accepted" },
+  { phase: "starting", github: "Starting", call: undefined, left: "starting", message: undefined },
+  { phase: "starting", github: "Available", call: "stop", left: "stopping", message: "Keep it: stop accepted" },
+  { phase: "stopping", github: "Available", call: "stop", left: "stopping", message: "Keep it: stop accepted" },
+  { phase: "stopping", github: "ShuttingDown", call: undefined, left: "stopping", message: undefined },
+  { phase: "stopping", github: "Shutdown", call: undefined, left: undefined, message: "Phone kept. GitHub retention countdown reset." },
+  { phase: "starting", github: "Failed", call: undefined, left: undefined, message: "Keep it failed: GitHub reports Failed." },
+]) test(`Keep it in phase ${phase} while GitHub reports ${github}: ${call ?? (left ? "wait" : "end")}`, async t => {
+  const f = fixture(t);
+  f.add(github);
+  f.sqlite.prepare("INSERT INTO phone_keeps (phone_id, phase, requested_at) VALUES (?, ?, ?)").run(PHONE, phase, at(0));
+  await f.service.sync(1);
+  assert.deepEqual(f.calls, call ? ["list", call] : ["list"]);
+  assert.equal(f.sqlite.prepare("SELECT phase FROM phone_keeps").get()?.phase, left);
+  assert.equal(f.events().filter(text => /^(Keep it.*(accepted|failed)|Phone kept)/.test(text)).at(-1), message);
+});
+
+// Creation
+
+for (const { cause, answer, outcome } of [
+  ...[400, 402, 422, 499].map(status => ({ cause: `status ${status}`, answer: refusal(status, "Refused"), outcome: "failed" })),
+  ...[408, 500, 503].map(status => ({ cause: `status ${status}`, answer: refusal(status, "Refused"), outcome: "unconfirmed" })),
+  { cause: "a broken connection", answer: () => { throw new Error("timed out"); }, outcome: "unconfirmed" },
+]) test(`a create that ends with ${cause} is ${outcome}`, async t => {
+  const f = fixture(t);
+  f.answers.create = answer;
+  await assert.rejects(create(f));
+  assert.equal(creation(f), outcome);
+  assert.equal(f.sqlite.prepare("SELECT state FROM phones").get()?.state, "error");
+});
+
+test("a create that fails before the request to GitHub is failed, even with a 500", async t => {
+  const f = fixture(t);
+  f.answers.machines = refusal(500, "Refused");
+  await assert.rejects(create(f));
+  assert.equal(f.count("create"), 0);
+  assert.equal(creation(f), "failed");
+});
+
+for (const { elapsed, copies, outcome, removal } of [
+  { elapsed: 30 * MINUTE - 1, copies: 0, outcome: "unconfirmed", removal: /still creating this phone/ },
+  { elapsed: 30 * MINUTE, copies: 0, outcome: "failed", removal: undefined },
+  { elapsed: 30 * MINUTE, copies: 1, outcome: "confirmed", removal: undefined },
+  // Two codespaces with one name: only the user can say which one is right, at any age.
+  { elapsed: 30 * MINUTE, copies: 2, outcome: "unconfirmed", removal: /more than one codespace/ },
+]) for (const request of ["sync", "create", "remove"] as const) {
+  test(`${request} ${elapsed} ms after an unconfirmed create, with ${copies} matching codespace(s): ${outcome}`, async t => {
+    const f = fixture(t);
+    f.answers.create = () => { throw new Error("timed out"); };
+    await assert.rejects(create(f), /timed out/);
+    delete f.answers.create;
+    const id = String(f.sqlite.prepare("SELECT id FROM phones").get()!.id);
+    f.codespaces.clear();
+    for (let copy = 0; copy < copies; copy++) f.codespaces.set(`space-copy-${copy}`, { state: "Shutdown", display_name: id });
+    f.advance(elapsed);
+    const work = request === "sync" ? f.service.sync(1) : request === "create" ? create(f) : f.service.remove(1, id);
+    const refused = request === "create" ? outcome === "unconfirmed" && /creation is unconfirmed/ : request === "remove" && removal;
+    if (refused) await assert.rejects(work, refused); else await work;
+    assert.equal(creation(f, id), outcome);
+    if (request === "remove") assert.equal(f.count("delete"), copies === 1 ? 1 : 0);
+  });
+}
+
+type Fixture = ReturnType<typeof phoneServiceFixture>;
+function create(f: Fixture) {
+  return f.service.create(1, { repository: "fixture/template", repositoryId: 123, idleTimeoutMin: 30 });
+}
+function creation(f: Fixture, id?: string) {
+  return f.sqlite.prepare("SELECT outcome FROM phone_creations WHERE phone_id = coalesce(?, phone_id)").get(id ?? null)?.outcome;
+}
