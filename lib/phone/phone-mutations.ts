@@ -235,8 +235,6 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       const attempt = await transaction(database, async queries => {
         const current = await phone(userId, id, queries);
         if (current.state !== "booting" || current.codespace_name !== codespaceName) return;
-        // A stop waited for this codespace (stopPendingStart) and stops it now. A dead stop frees the lease after 120 s.
-        if (current.android_state === "stopping" && await busy.held(id, queries)) return;
         wake = current.last_stopped_at !== null;
         preset = current.device_preset ?? DEFAULT_DEVICE_PRESET;
         playStore = current.play_store === 1;
@@ -337,6 +335,10 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     }
   }
 
+  /** True when a loop that reads GitHub must end. 403 and 429 mean GitHub refuses it; retrying cannot succeed soon. */
+  const endsWatch = (error: unknown, errorsInARow: number) => errorsInARow >= 3
+    || (error instanceof GitHubError && (error.status === 403 || error.status === 429));
+
   const watchStart = (userId: number, id: string) => independentWork(async () => {
     try {
       await withLease(database, `watch:${id}`, () => pollStart(userId, id));
@@ -357,14 +359,11 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       try {
         reply = await github.getCodespace(userId, id);
       } catch (error) {
-        // 403 and 429 mean GitHub refuses this watch; retrying cannot succeed soon.
-        if (error instanceof GitHubError && (error.status === 403 || error.status === 429)) return;
-        if (++errors >= 3) return;
+        if (endsWatch(error, ++errors)) return;
         continue;
       }
       errors = 0;
-      // A stop can end while this read is on its way. Then the old reply must not start the phone again.
-      if (reply.state !== seen || reply.state === "Available") await apply(userId, id, reply, "reconciled", "booting");
+      if (reply.state !== seen || reply.state === "Available") await apply(userId, id, reply, "reconciled", { by: "watch" });
       seen = reply.state;
       if (reply.state === "Available") return;
     }
@@ -422,7 +421,15 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     if (changes.create) await queries.execute({ sql: "INSERT INTO runs (phone_id, cores, started_at, source) VALUES (?, ?, ?, ?)", args: [previous.id, changes.create.cores, changes.create.startedAt, source] });
   }
 
-  async function applyStored(userId: number, id: string, codespace: Codespace, source: string, queries: DatabaseQueries, expectedState?: string) {
+  /**
+   * Who applies a GitHub state. `android_state = 'stopping'` on a booting phone means that a stop runs, or that its server died.
+   * - "lease" (default): it holds the phone lease and is not a stop, so that stop is dead. The phone starts again.
+   * - "stop": the live stop itself. It leaves the mark and never starts setup.
+   * - "watch": pollStart, without the lease. It changes only a booting phone that no stop holds. A stop can begin
+   *   or end while its read is on its way, and the old reply must not start the phone again.
+   */
+  type ApplyOptions = { by?: "lease" | "stop" | "watch"; expectedState?: string };
+  async function applyStored(userId: number, id: string, codespace: Codespace, source: string, queries: DatabaseQueries, { by = "lease", expectedState }: ApplyOptions = {}) {
     if (!PHONE_ID.test(id)) throw new PhoneInputError("Invalid phone ID");
     const now = clock();
     // CASE keeps the event search off the normal path. Only a booting observation can contradict a recent stop.
@@ -442,6 +449,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     if (!previous) throw new PhoneStateError("not_found", "Phone not found");
     // A concurrent start or stop can make the GitHub snapshot stale before sync acquires the lease.
     if (expectedState !== undefined && previous.state !== expectedState) return;
+    if (by === "watch" && (previous.state !== "booting" || previous.android_state === "stopping")) return;
     const isKeeping = previous.keeping === 1;
     // GitHub can end a failed setup with an error, which keeps its attempt row. A start from error is a new attempt.
     const failedSetup = previous.failed_setup === 1 && previous.state !== "error";
@@ -463,7 +471,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     // Compare the values we would persist, including metadata GitHub may omit on a later sync.
     const cores = codespace.machine?.cpus ?? previous.cores;
     const location = codespace.location || previous.location;
-    const androidState = resetAndroid ? "idle" : previous.android_state;
+    const deadStop = by === "lease" && state === "booting" && previous.android_state === "stopping";
+    const androidState = resetAndroid || deadStop ? "idle" : previous.android_state;
     const androidError = resetAndroid ? null : previous.android_error;
     const clearReason = (state === "stopped" && previous.state !== state)
       || (state === "booting" && ["stopped", "error"].includes(previous.state));
@@ -503,13 +512,13 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         disconnect?.(userId, id, previous.codespace_name);
       }
       // Start setup only after the state and fan-out have committed.
-      if (codespace.state === "Available" && state === "booting" && !isKeeping) background(startSetup(userId, id, codespace.name));
+      if (codespace.state === "Available" && state === "booting" && !isKeeping && by !== "stop") background(startSetup(userId, id, codespace.name));
       else if (state !== "booting") setupWorking.delete(id);
     };
   }
 
-  async function apply(userId: number, id: string, codespace: Codespace, source = "emuly", expectedState?: string) {
-    const afterCommit = await transaction(database, queries => applyStored(userId, id, codespace, source, queries, expectedState));
+  async function apply(userId: number, id: string, codespace: Codespace, source = "emuly", options?: ApplyOptions) {
+    const afterCommit = await transaction(database, queries => applyStored(userId, id, codespace, source, queries, options));
     if (!afterCommit) return false;
     afterCommit();
     return true;
@@ -532,8 +541,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       let reply: Codespace;
       try { reply = await github.getCodespace(userId, id); }
       catch (error) {
-        if (error instanceof GitHubError && (error.status === 403 || error.status === 429)) return;
-        if (++errors >= 3) return;
+        if (endsWatch(error, ++errors)) return;
         continue;
       }
       errors = 0;
@@ -578,7 +586,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         else {
           const message = error instanceof GitHubError ? redact(error.message)
             : "The phone request could not be confirmed. Refresh to check its state before trying again.";
-          await database.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [message, userId, id] });
+          await saveFailure(userId, id, message);
           await failureEvent(userId, id, operation, error, message);
           await outgoing(userId, id, "phone.error", { message });
         }
@@ -586,6 +594,14 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       throw error;
     } finally { if (!handedOff) await lock.release(); }
   }
+
+  /**
+   * Show why a start or stop failed. Keep the text of a pending start: without it, the next sync takes
+   * GitHub's Shutdown for the end of a phone that still starts.
+   */
+  const saveFailure = (userId: number, id: string, message: string) => database.execute({
+    sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ? AND NOT (state = 'booting' AND state_detail IS ?)",
+    args: [message, userId, id, START_PENDING_DETAIL] });
 
   const setHomeRepair = (userId: number, id: string, value: boolean) =>
     database.execute({ sql: "UPDATE phones SET home_repair = ? WHERE user_id = ? AND id = ?", args: [value ? 1 : 0, userId, id] });
@@ -651,11 +667,15 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       const current = await github.getCodespace(userId, id);
       const step = decideStop(stored, current.state, clock());
       if (step === "already") {
-        await apply(userId, id, current);
+        await apply(userId, id, current, "emuly", { by: "stop" });
       } else {
-        await apply(userId, id, current, "reconciled");
-        const finish = () => step === "wait" ? stopPendingStart(userId, id, stored, automatic, operationId.value, lock)
-          : finishStop(userId, id, stored, automatic, operationId.value, lock);
+        // While a start is pending, GitHub's Shutdown says nothing about the phone, so it is not applied.
+        if (step === "request") await apply(userId, id, current, "reconciled", { by: "stop" });
+        const finish = async () => {
+          if (step === "request" || await pendingStartNeedsStop(userId, id, stored, lock)) {
+            await finishStop(userId, id, stored, automatic, operationId.value, lock);
+          }
+        };
         if (runner) await database.execute({ sql: "UPDATE phones SET android_state = 'stopping' WHERE id = ?", args: [id] });
         if (detach) {
           // Answer now. The Android save and the GitHub stop run on; the state and the
@@ -688,28 +708,30 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       android_error = ? WHERE user_id = ? AND id = ? AND android_state = 'stopping'`, args: [STOP_UNCONFIRMED, userId, id] });
     const message = error instanceof GitHubError ? redact(error.message)
       : "The phone request could not be confirmed. Refresh to check its state before trying again.";
-    // Keep the text of a pending start. Without it, the next sync takes GitHub's Shutdown for the end of a phone that still starts.
-    await database.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ? AND NOT (state = 'booting' AND state_detail IS ?)",
-      args: [message, userId, id, START_PENDING_DETAIL] });
+    await saveFailure(userId, id, message);
     await failureEvent(userId, id, "stop", error, message);
   }
 
   /**
-   * Stop a phone whose start GitHub accepted but still reports as Shutdown. Wait until the codespace starts,
-   * then stop it as usual. If it does not start in START_GRACE_MS, the phone is stopped. The caller holds the
-   * phone lease, so the row stays `booting` and no other start, stop or sync changes it.
+   * GitHub accepted a start but still reports Shutdown. Wait until the codespace starts, then return true: it
+   * needs a stop. False: GitHub stops it, or did not start it in START_GRACE_MS. The caller holds the phone lease.
    */
-  async function stopPendingStart(userId: number, id: string, stored: StoredPhone, automatic: Automatic, diagnosticOperation: string | undefined, lock: HeldLease) {
-    let current: Codespace;
-    let step: ReturnType<typeof decideStop>;
-    do {
+  async function pendingStartNeedsStop(userId: number, id: string, stored: StoredPhone, lock: HeldLease) {
+    for (let errors = 0; ;) {
       await sleep(SHUTDOWN_POLL_MS);
-      current = await github.getCodespace(userId, id);
-      step = decideStop(stored, current.state, clock());
-    } while (step === "wait");
-    await lock.assertHeld();
-    await apply(userId, id, current, step === "already" ? "emuly" : "reconciled");
-    if (step === "request") await finishStop(userId, id, stored, automatic, diagnosticOperation, lock);
+      let current: Codespace;
+      try { current = await github.getCodespace(userId, id); }
+      catch (error) {
+        if (endsWatch(error, ++errors)) throw error;
+        continue;
+      }
+      errors = 0;
+      const step = decideStop(stored, current.state, clock());
+      if (step === "wait") continue;
+      await lock.assertHeld();
+      await apply(userId, id, current, step === "already" ? "emuly" : "reconciled", { by: "stop" });
+      return step === "request";
+    }
   }
 
   /** The states from which a finished stop may set `stopping`. Never a deleted or stopped phone. */
@@ -1069,7 +1091,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         const lock = space ? await busy.acquire(row.id) : null;
         if (space && lock) {
           try {
-            if (!await apply(userId, row.id, space, "reconciled", row.state)) continue;
+            if (!await apply(userId, row.id, space, "reconciled", { expectedState: row.state })) continue;
             // advanceKeep records its own error event. One failing keep must not stop the other phones' sync.
             await advanceKeep(userId, row.id, space).catch(error => {
               console.error(`[sync] ${row.id}: keep failed`, error instanceof Error ? error.name : "unknown");
@@ -1092,7 +1114,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     },
     async stopAll(userId: number) {
       await claim(userId, null, "stop all");
-      const rows = (await database.execute({ sql: "SELECT id FROM phones WHERE user_id = ? AND state IN ('running', 'booting')", args: [userId] })).rows as unknown as { id: string }[];
+      // Running phones first: a stop of a phone that starts can wait up to 120 s for GitHub.
+      const rows = (await database.execute({ sql: "SELECT id FROM phones WHERE user_id = ? AND state IN ('running', 'booting') ORDER BY state = 'booting'", args: [userId] })).rows as unknown as { id: string }[];
       let stopped = 0;
       const errors: string[] = [];
       for (const row of rows) {

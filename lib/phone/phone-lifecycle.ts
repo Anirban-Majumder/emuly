@@ -89,16 +89,17 @@ export const START_GRACE_MS = 120_000;
 /** Set by an Emuly start; only such a start may keep "booting" while GitHub still says Shutdown. */
 export const START_PENDING_DETAIL = "GitHub is starting the codespace.";
 /** GitHub answers a start before it leaves Shutdown. Until then, Shutdown does not mean that the phone is stopped. */
-function startPending(phone: Pick<LifecyclePhone, "state" | "state_detail" | "last_started_at">, now: number): boolean {
-  return phone.state === "booting" && phone.state_detail === START_PENDING_DETAIL && phone.last_started_at !== null
+function startedRecently(phone: Pick<LifecyclePhone, "state" | "last_started_at">, now: number): boolean {
+  return phone.state === "booting" && phone.last_started_at !== null
     && now - Date.parse(phone.last_started_at) < START_GRACE_MS;
 }
 /**
  * The next step of an accepted stop. "wait": GitHub accepted a start but still reports Shutdown. A stop
  * now would do nothing, and the codespace would then start. "already": GitHub stops it, so send no stop.
+ * It does not read state_detail: another write can replace that text while the start is still pending.
  */
-export function decideStop(phone: Parameters<typeof startPending>[0], codespaceState: string, now: number): "wait" | "already" | "request" {
-  if (codespaceState === "Shutdown" && startPending(phone, now)) return "wait";
+export function decideStop(phone: Pick<LifecyclePhone, "state" | "last_started_at">, codespaceState: string, now: number): "wait" | "already" | "request" {
+  if (codespaceState === "Shutdown" && startedRecently(phone, now)) return "wait";
   return ["Shutdown", "ShuttingDown"].includes(codespaceState) ? "already" : "request";
 }
 /** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
@@ -122,7 +123,7 @@ export function decidePhoneTransition({ previous, codespace, androidState, setup
   const stillStopping = previous.state === "stopping" && (mapped === "stopping"
     || (mapped === "booting" && stopRequestedAt !== null && now - stopRequestedAt < STOP_GRACE_MS));
   // Keep showing the start until GitHub leaves Shutdown.
-  const stillStarting = mapped === "stopped" && startPending(previous, now);
+  const stillStarting = mapped === "stopped" && previous.state_detail === START_PENDING_DETAIL && startedRecently(previous, now);
   const state = codespace.state === "Available" && previous.state === "running" && !needsSetup ? "running"
     : stillStopping ? "stopping" : stillStarting ? "booting" : mapped;
   const started = ["Available", "Starting"].includes(codespace.state);
