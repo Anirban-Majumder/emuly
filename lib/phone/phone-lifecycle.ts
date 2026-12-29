@@ -55,12 +55,67 @@ export function nextState(current: string, event: PhoneEvent): Transition {
   return row ? row[event] : refuse(`Unknown phone state ${current}.`);
 }
 
+/**
+ * What a start or stop request does now. "done": the same stop already runs, so the request changes
+ * nothing. "refuse" carries the reason for the user.
+ */
+export function decideRequest(operation: "start" | "stop", { state, codespaceName, keeping }: {
+  state: string; codespaceName: string; keeping: boolean;
+}): { action: "proceed" | "done" } | { action: "refuse"; reason: string } {
+  if (keeping) return { action: "refuse", reason: "Keep it is in progress. Wait until the phone stops again." };
+  if (operation === "stop" && state === "stopping") return { action: "done" };
+  if (codespaceName.startsWith("pending:")) return { action: "refuse", reason: "This phone has no codespace yet. Create a new phone." };
+  // A start now would reach GitHub before Shutdown and do nothing, so the phone would stop anyway.
+  // Every refused cell of the table is refused here, not only the stopping row.
+  const transition = nextState(state, operation);
+  return transition.ok ? { action: "proceed" } : { action: "refuse", reason: transition.reason };
+}
+
+/** How long a start waits for GitHub to finish a shutdown. After that it asks for the start anyway. */
+const SHUTDOWN_WAIT_MS = 120_000;
+/**
+ * The next step of an accepted start. GitHub refuses a start while the codespace is still shutting
+ * down, so wait for Shutdown first. "join": GitHub already runs the codespace, so send no start.
+ */
+export function decideStart(codespaceState: string, waitedMs: number): "wait" | "join" | "request" {
+  if (codespaceState === "ShuttingDown" && waitedMs < SHUTDOWN_WAIT_MS) return "wait";
+  return ACTIVE_GITHUB_STATES.includes(codespaceState) ? "join" : "request";
+}
+
 /** How long after a stop request GitHub may still report a starting codespace. */
 export const STOP_GRACE_MS = 180_000;
 /** How long after a start request GitHub may still report a stopped codespace. */
 export const START_GRACE_MS = 120_000;
 /** Set by an Emuly start; only such a start may keep "booting" while GitHub still says Shutdown. */
 export const START_PENDING_DETAIL = "GitHub is starting the codespace.";
+/** GitHub answers a start before it leaves Shutdown. Until then, Shutdown does not mean that the phone is stopped. */
+function startedRecently(phone: Pick<LifecyclePhone, "state" | "last_started_at">, now: number): boolean {
+  return phone.state === "booting" && phone.last_started_at !== null
+    && now - Date.parse(phone.last_started_at) < START_GRACE_MS;
+}
+/**
+ * The states of a wake before Available. GitHub accepts a stop in Starting but ignores it (measured 29 Dec 2026, 3 of 3).
+ * Not Provisioning, the first state of a new codespace: it takes longer, and the hours budget stops phones in turn.
+ */
+const NOT_UP_YET: readonly string[] = ["Shutdown", "Queued", "Starting"];
+/**
+ * The next step of an accepted stop. "wait": a start is on its way. A stop now would do nothing, and the
+ * codespace would then start. "already": GitHub stops it, so send no stop.
+ * It does not read state_detail: another write can replace that text while the start is still pending.
+ */
+export function decideStop(phone: Pick<LifecyclePhone, "state" | "last_started_at">, codespaceState: string, now: number): "wait" | "already" | "request" {
+  if (NOT_UP_YET.includes(codespaceState) && startedRecently(phone, now)) return "wait";
+  return ["Shutdown", "ShuttingDown"].includes(codespaceState) ? "already" : "request";
+}
+/** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
+export const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
+/** The activity messages of a setup attempt. phones.ts finds the start of a retry with them. */
+export const SETUP_STARTED_EVENT = "Phone setup started";
+export const SETUP_FAILED_EVENT = "Phone setup failed.";
+/** The state_detail of a setup that failed until the give-up time. Only a new start continues. */
+export const SETUP_GAVE_UP_DETAIL = "Phone setup failed for 1 hour. Emuly stopped the codespace. Start the phone to try again.";
+/** The state_detail of a setup that never finished. Only a new start continues. */
+export const SETUP_STUCK_DETAIL = "Phone setup did not finish in 30 minutes. Emuly stopped the codespace. Start the phone to try again.";
 
 /** Decide persisted phone state from a provider observation at the supplied time.
  * The service retains responsibility for guards, writes, diagnostics and remote work.
@@ -75,18 +130,16 @@ export function decidePhoneTransition({ previous, codespace, androidState, setup
   // codespace means someone restarted it outside Emuly, so resume the normal setup path.
   const stillStopping = previous.state === "stopping" && (mapped === "stopping"
     || (mapped === "booting" && stopRequestedAt !== null && now - stopRequestedAt < STOP_GRACE_MS));
-  // GitHub answers a start before it leaves Shutdown. Keep showing the start until it moves.
-  const startPending = previous.state === "booting" && mapped === "stopped" && previous.state_detail === START_PENDING_DETAIL
-    && previous.last_started_at !== null
-    && now - Date.parse(previous.last_started_at) < START_GRACE_MS;
+  // Keep showing the start until GitHub leaves Shutdown.
+  const stillStarting = mapped === "stopped" && previous.state_detail === START_PENDING_DETAIL && startedRecently(previous, now);
   const state = codespace.state === "Available" && previous.state === "running" && !needsSetup ? "running"
-    : stillStopping ? "stopping" : startPending ? "booting" : mapped;
+    : stillStopping ? "stopping" : stillStarting ? "booting" : mapped;
   const started = ["Available", "Starting"].includes(codespace.state);
   const lastStarted = started && ["stopped", "error"].includes(previous.state) ? new Date(now).toISOString() : previous.last_started_at;
   const lastStopped = state === "stopped" && previous.state !== "stopped" ? new Date(now).toISOString() : previous.last_stopped_at;
   const retention = state === "stopped" ? retentionExpiry({ ...previous, last_stopped_at: lastStopped,
     retention_at: codespace.retention_expires_at ?? (previous.state === "stopped" ? previous.retention_at : null) }) : null;
-  const detail = startPending ? START_PENDING_DETAIL : state === "running" ? null : codespace.state === "Available"
+  const detail = stillStarting ? START_PENDING_DETAIL : state === "running" ? null : codespace.state === "Available"
     ? (setupFailure ?? (setupAvailable ? "Installing Android and starting the runner. The first setup takes several minutes."
       : "Codespace available. Phone setup is not connected yet."))
     : codespace.state === "Unavailable" ? "GitHub reports the codespace as Unavailable. This is usually short. If it stays for 5 minutes, choose Stop, then Start."
@@ -137,4 +190,83 @@ export function phoneState(state: string) {
   // clears on its own or after a new start request, so it is not a phone error.
   if (BOOTING_GITHUB_STATES.includes(state)) return "booting";
   return "error";
+}
+
+/** After a failed setup, the wait before Emuly runs it again. */
+export const SETUP_RETRY_MS = 10 * 60_000;
+/** The wait before the poller checks a setup that is still working. */
+export const SETUP_CHECK_MS = 20_000;
+/** A setup that still fails this long after the start gives up and stops the codespace, so it uses no more hours. */
+export const SETUP_GIVE_UP_MS = 60 * 60_000;
+/** A setup that still says "working" this long after the start is stuck (2026-12-02: 6 phones looped for hours). */
+const SETUP_WORKING_GIVE_UP_MS = 30 * 60_000;
+/**
+ * What follows a setup check that did not end in "ready": the time of the next try, and `giveUp` with
+ * the texts for the user when no try follows. A start time that does not parse never gives up.
+ */
+export function decideSetupRetry({ status, startedAt, now }: { status: "working" | "failed"; startedAt: string | null; now: number }): {
+  retryAt: number; giveUp?: { detail: string; event: string };
+} {
+  const started = Date.parse(startedAt ?? "");
+  const elapsed = Number.isFinite(started) ? now - started : 0;
+  if (status === "working") {
+    return { retryAt: now + SETUP_CHECK_MS, ...(elapsed >= SETUP_WORKING_GIVE_UP_MS
+      ? { giveUp: { detail: SETUP_STUCK_DETAIL, event: "Phone setup did not finish in 30 minutes. Emuly stopped the codespace." } } : {}) };
+  }
+  return { retryAt: now + SETUP_RETRY_MS, ...(elapsed >= SETUP_GIVE_UP_MS
+    ? { giveUp: { detail: SETUP_GAVE_UP_DETAIL, event: "Phone setup failed for 1 hour. Emuly stopped the codespace." } } : {}) };
+}
+
+/** A boot that has not finished after this long is a real failure, not a slow boot. */
+const BOOT_GIVE_UP_MS = 15 * 60_000;
+/**
+ * True when a boot call ended but Android may still come up. `answered`: the runner answered /boot, so
+ * its answer is final. Only a broken call may still be booting. `runnerAlive`: the runner then answered /health.
+ */
+export function isStillBooting({ booted, answered, runnerAlive, firstStarted, now }: {
+  booted: boolean; answered: boolean; runnerAlive: boolean; firstStarted: string; now: number;
+}): boolean {
+  // The runner answers but Android is not up yet: boot.sh is still running. Keep "booting" so the
+  // next sync joins this boot, instead of reporting a failure for a slow boot.
+  return !booted && !answered && runnerAlive && now - Date.parse(firstStarted) < BOOT_GIVE_UP_MS;
+}
+
+/** A Keep it request (start, then stop) that has not finished after this long is dropped. A normal one takes a few minutes. */
+export const KEEP_MAX_MS = 30 * 60_000;
+/** The wait after one Keep it call to GitHub before the next one. */
+const KEEP_RETRY_MS = 60_000;
+/** The next step of a Keep it request: start the stopped codespace, then stop it, then it is "kept". */
+export function decideKeep({ phase, requestedAt, attemptedAt, codespaceState, now }: {
+  phase: string; requestedAt: string; attemptedAt: string | null; codespaceState: string; now: number;
+}): "start" | "stop" | "wait" | "kept" | "codespace_lost" | "expired" {
+  if (["Deleted", "Failed"].includes(codespaceState)) return "codespace_lost";
+  // A keep that cannot finish (for example, every start gets a 402) must not block the phone forever.
+  // Idle stop skips kept phones, so after this a running codespace is stopped as usual.
+  // The negation also expires a requested_at that does not parse.
+  if (!(now - Date.parse(requestedAt) < KEEP_MAX_MS)) return "expired";
+  if (phase === "stopping" && codespaceState === "Shutdown") return "kept";
+  const operation = codespaceState === "Available" ? "stop"
+    : phase === "starting" && codespaceState === "Shutdown" ? "start" : "wait";
+  return attemptedAt && now - Date.parse(attemptedAt) < KEEP_RETRY_MS ? "wait" : operation;
+}
+
+/** After this time with no matching Codespace on GitHub, an unconfirmed creation is treated as failed. */
+export const UNCONFIRMED_CREATION_EXPIRY_MS = 30 * 60_000;
+/** What an unconfirmed creation is, from the number of codespaces on GitHub with its display name. */
+export function decideCreation({ matches, requestedAt, now }: {
+  matches: number; requestedAt: string; now: number;
+}): "confirmed" | "failed" | "unconfirmed" | "duplicate" {
+  if (matches === 1) return "confirmed";
+  if (matches > 1) return "duplicate";
+  // No match is not proof that a timed-out POST failed. Never submit a replacement automatically.
+  // GitHub lists a new Codespace within minutes, so a long absence does prove failure.
+  return now - Date.parse(requestedAt) >= UNCONFIRMED_CREATION_EXPIRY_MS ? "failed" : "unconfirmed";
+}
+
+/**
+ * True when a create that threw left no Codespace on GitHub. Only a definite rejection or a failure
+ * before POST proves that. `status` is the HTTP status of a GitHub error, else undefined.
+ */
+export function createDefinitelyFailed({ submitted, status }: { submitted: boolean; status?: number }): boolean {
+  return !submitted || (status !== undefined && status >= 400 && status < 500 && status !== 408);
 }

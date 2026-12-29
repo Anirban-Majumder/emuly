@@ -50,7 +50,7 @@ test("phone list and read require authentication, scope to the caller and build 
   assert.equal(list.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await list.json(), { phones: [{
     id: stored.id, name: stored.name, state: "running", android_state: "ready", idle_timeout_min: 240, idle_stop_at: null, device_preset: "generic", play_store: false, location: null,
-    boot: { stage: "ready", elapsed_s: null, ready_at: null },
+    boot: { stage: "ready", elapsed_s: null, stage_elapsed_s: null, ready_at: null },
     browser_url: `https://emuly.test/app/phones/${stored.id}`,
   }] });
 
@@ -703,6 +703,32 @@ test("waitResult: a ready wait fails while the phone stops or a keep runs; a sto
   // stopped, then starts, so an early done would start the phone in the middle of the keep.
   assert.deepEqual(waitResult({ state: "stopped", android_state: "idle", keeping: 1 }, "stopped"), { done: false, failed: false });
   assert.deepEqual(waitResult({ state: "stopped", android_state: "idle" }, "stopped"), { done: true, failed: false });
+});
+
+test("waitResult: ready needs the ready stage; running and stopped read only the codespace state", () => {
+  const go = { done: false, failed: false }, done = { done: true, failed: false }, failed = { done: false, failed: true };
+  const rows: [Parameters<typeof waitResult>[0], Record<"ready" | "running" | "stopped", { done: boolean; failed: boolean }>][] = [
+    [{ state: "running", android_state: "ready" }, { ready: done, running: done, stopped: go }],
+    [{ state: "running", android_state: "booting" }, { ready: go, running: done, stopped: go }],
+    // A keep runs the codespace without Android, so a stale "ready" must not end a ready wait.
+    [{ state: "running", android_state: "ready", keeping: 1 }, { ready: failed, running: done, stopped: go }],
+    [{ state: "running", android_state: "idle", keeping: 1 }, { ready: failed, running: done, stopped: go }],
+    [{ state: "booting", android_state: "idle", keeping: 1 }, { ready: failed, running: go, stopped: go }],
+    [{ state: "stopped", android_state: "idle" }, { ready: failed, running: failed, stopped: done }],
+  ];
+  for (const [stored, expected] of rows) for (const target of ["ready", "running", "stopped"] as const) {
+    assert.deepEqual(waitResult(stored, target), expected[target], `${target} ${JSON.stringify(stored)}`);
+  }
+});
+
+test("a ready wait after a failed Android boot ends at once, with the reason and the next step", async () => {
+  // A start changes nothing for this phone (phone-decisions.test.ts), so this reply must give the advice.
+  const failed = { ...stored, state: "running", android_state: "failed", android_error: "Android boot failed. Retry boot." };
+  const { api } = fixture({ phone: async () => failed, waitHoldS: 60, waitStepMs: 60_000 });
+  const reply = await (await api.read(get(`/v1/phones/${stored.id}?wait_for=ready&timeout_s=60`), stored.id)).json();
+  assert.deepEqual(reply.wait, { for: "ready", done: false, failed: true, timed_out: false });
+  assert.deepEqual(reply.boot.failure, { reason: "Android boot failed. Retry boot.", retry: "user_action" });
+  assert.match(reply.boot.hint, /^POST stop, wait_for=stopped, then POST start\./);
 });
 
 test("an adb input error names args or timeout_s", async () => {

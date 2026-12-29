@@ -27,15 +27,28 @@ when Android is ready, when the start fails, or after at most 25 s. The answer h
 
 - `done: true`: the phone is running and Android is ready.
 - `timed_out: true`: it still boots. Send a short progress line, wait `retry_after` seconds, then call the same URL again.
-  Use `boot.stage` and `boot.elapsed_s` in that line, for example "emulator_booting, 3 min".
-- `failed: true`: read `state` and `android_state`, and tell the user.
+  Use `boot.stage`, `boot.elapsed_s` and, when it is not `null`, `boot.stage_elapsed_s` in that line, for example
+  "emulator_booting for 1 min, 3 min in total".
+- `failed: true`: the phone does not become ready without a new request. Read `boot.stage`:
+  - `failed` or `stop_failed`: tell the user the `reason` in `boot.failure`, and follow `boot.hint`.
+  - `stopped`: there is no `boot.failure`. Start the phone, then wait again.
+  - `stopping` or `keeping`: there is no `boot.failure`. Wait with `wait_for=stopped`, then start the phone.
 
-Every phone read has `boot: {stage, elapsed_s, ready_at, step?, note?, hint?}`. The stages in order are
+Every phone read has `boot: {stage, elapsed_s, stage_elapsed_s, ready_at, step?, failure?, note?, hint?}`. The stages in order are
 `codespace_creating`, `codespace_starting`, `android_setup`, `emulator_booting`, then `ready`.
 Other stages: `stopping`, `stopped`, `failed`, `stop_failed` (the last stop was not confirmed: stop again),
 and `keeping` (Emuly renews the phone's storage, then stops it by itself: wait for `stopped`, then start).
+`elapsed_s` is the time of the whole start. `stage_elapsed_s` is the time in the current stage. Each is
+`null` when Emuly does not know it. A new boot on a phone that was ready starts both again. `stage_elapsed_s` can
+also start again while `elapsed_s` goes on: Emuly connects again to a slow boot, or someone retries a failed boot
+soon after the start.
 `ready_at` is the time Android became ready. After 5 min, `note` and `hint` say if the wait is
-normal and what to do next. Follow `hint`.
+normal and what to do next. When Emuly tries a failed setup again, those 5 min count from the new try. Follow `hint`.
+
+`failure: {reason, retry}` is there only for `failed` and `stop_failed`:
+
+- `retry: "automatic"`: Emuly tries again by itself. Keep waiting. Do not start the phone again.
+- `retry: "user_action"`: Emuly does not try again. `hint` has the next request, or the question for the user.
 
 Booting can take several minutes. Do not create a second phone while the first one is booting.
 

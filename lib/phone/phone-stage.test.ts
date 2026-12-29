@@ -18,6 +18,9 @@ test("each stored state pair maps to one stage", () => {
     [{ state: "deleted" }, "failed"],
     // A stop is stopping while Android saves, before the codespace state changes (phone-mutations.ts stopWith).
     [{ state: "running", android_state: "stopping" }, "stopping"],
+    // The same during a start: Emuly waits for the codespace, then stops it.
+    [{ state: "booting", state_detail: "GitHub is starting the codespace.", android_state: "stopping" }, "stopping"],
+    [{ state: "booting", state_detail: "Booting Android", android_state: "stopping" }, "stopping"],
     // A failed stop is stop_failed, not a failed boot.
     [{ state: "running", android_state: "failed", android_error: STOP_UNCONFIRMED }, "stop_failed"],
     [{ state: "running", android_state: "failed", android_error: "Emulator crashed" }, "failed"],

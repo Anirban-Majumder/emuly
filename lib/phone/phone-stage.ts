@@ -25,6 +25,8 @@ export type PhoneFacts = {
 
 /** The android_error a failed stop writes (phone-mutations.ts). Shared, so the reader matches the writer. */
 export const STOP_UNCONFIRMED = "Stop could not be confirmed. Try Stop again.";
+/** The android_error of a failed boot (boot-finish.ts). Shared for the same reason. */
+export const BOOT_FAILED_DETAIL = "Android boot failed. Retry boot.";
 
 /** Stages a ready wait cannot reach without a new start. */
 export const NOT_HEADING_TO_READY = new Set<PhoneStage>(["keeping", "stopping", "stop_failed"]);
@@ -35,14 +37,20 @@ export function phoneStage(phone: PhoneFacts): PhoneStage {
   if (phone.keeping) return "keeping";
   switch (phone.state) {
     case "pending": return "codespace_creating";
-    // A start writes START_PENDING_DETAIL before GitHub starts the codespace. Only a later detail means setup runs.
-    case "booting": return phone.setup_failed ? "failed"
-      : phone.state_detail && phone.state_detail !== START_PENDING_DETAIL ? "android_setup" : "codespace_starting";
+    case "booting": return startingStage(phone);
     case "running": return runningStage(phone);
     case "stopping": return "stopping";
     case "stopped": return "stopped";
     default: return "failed";
   }
+}
+
+/** A codespace that starts. A stop writes android_state first: the codespace must start before GitHub can stop it. */
+function startingStage(phone: PhoneFacts): PhoneStage {
+  if (phone.android_state === "stopping") return "stopping";
+  if (phone.setup_failed) return "failed";
+  // A start writes START_PENDING_DETAIL before GitHub starts the codespace. Only a later detail means setup runs.
+  return phone.state_detail && phone.state_detail !== START_PENDING_DETAIL ? "android_setup" : "codespace_starting";
 }
 
 /** A running codespace: the emulator decides. A stop saves Android before GitHub stops the codespace. */
@@ -54,3 +62,6 @@ function runningStage(phone: PhoneFacts): PhoneStage {
     default: return "emulator_booting";
   }
 }
+
+/** Android failed to boot on a codespace that still runs. Not a failed setup, and not an unconfirmed stop. */
+export const androidBootFailed = (phone: PhoneFacts) => phone.state === "running" && phoneStage(phone) === "failed";

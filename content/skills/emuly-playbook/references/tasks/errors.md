@@ -241,7 +241,8 @@ the extra one. Do not retry before that.
 The phone is not running with Android ready. `fix` depends on the phone's stage: a stopped phone needs a start,
 then a wait. A starting or booting phone only needs a wait: do not start it again. A stopping phone, or one
 that Emuly is renewing (`keeping`), needs a wait for `stopped`, then a start. After a stop that was not
-confirmed, `fix` is a new stop.
+confirmed, `fix` is a new stop. After a failed Android boot, `fix` is a stop, then a start: a start alone does
+not boot Android again.
 
 ## private_url
 The URL points to a private or local address. Use a public download link.

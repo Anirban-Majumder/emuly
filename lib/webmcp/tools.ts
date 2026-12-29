@@ -2,6 +2,8 @@
     The tools call the same-origin /v1 API with the browser cookie. They never approve
     a device or a delete, and never change agent permissions: only a human click does that. */
 
+import { NOT_HEADING_TO_READY, type PhoneStage } from "../phone/phone-stage.ts";
+
 export type ToolResult = { content: { type: "text"; text: string }[] };
 
 export type WebTool = {
@@ -31,7 +33,7 @@ export type ToolDeps = {
 const text = (value: unknown): ToolResult =>
   ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
-type Phone = { id: string; name: string; state: string; android_state: string; browser_url: string };
+type Phone = { id: string; name: string; state: string; android_state: string; browser_url: string; boot: { stage: PhoneStage; failure?: { retry: string } } };
 
 async function api(deps: ToolDeps, path: string, init?: { method?: string; body?: unknown }) {
   const response = await deps.fetch(path, {
@@ -60,15 +62,20 @@ async function findPhone(deps: ToolDeps, phone: unknown): Promise<Phone | string
   return phones.length ? `Name the phone. Phones: ${phones.map(item => item.name).join(", ")}.` : "The user has no phones.";
 }
 
-/** Checks the phone until it is ready, failed, or the time ends. */
+/** The phone does not become ready without a new request. A failed setup that Emuly tries again is not in here. */
+const cannotBecomeReady = ({ boot }: Phone) =>
+  boot.failure?.retry === "user_action" || boot.stage === "stopped" || NOT_HEADING_TO_READY.has(boot.stage);
+
+/** Checks the phone until it is ready, cannot become ready, or the time ends. */
 async function waitReady(deps: ToolDeps, id: string, timeoutMs: number) {
   const end = deps.now() + timeoutMs;
   for (;;) {
     const read = await api(deps, `/v1/phones/${encodeURIComponent(id)}`);
     const phone = read.body as unknown as Phone;
+    if (read.status === 404) return { ready: false, phone: null }; // Deleted.
     if (read.status === 200) {
-      if (phone.state === "running" && phone.android_state === "ready") return { ready: true, phone };
-      if (["failed", "error", "deleted"].includes(phone.state) || phone.android_state === "failed") return { ready: false, phone };
+      if (phone.boot.stage === "ready") return { ready: true, phone };
+      if (cannotBecomeReady(phone)) return { ready: false, phone };
     }
     if (deps.now() >= end) return { ready: false, phone: read.status === 200 ? phone : null };
     await deps.sleep(5000);
@@ -159,6 +166,7 @@ export function createTools(deps: ToolDeps): WebTool[] {
         const end = deps.now() + 2 * 60_000;
         for (;;) {
           const read = await api(deps, `/v1/phones/${encodeURIComponent(phone.id)}`);
+          if (read.status === 404) return text({ status: "deleted" });
           if (read.body.state === "stopped" || deps.now() >= end) return text({ status: read.body.state, phone: read.body });
           await deps.sleep(5000);
         }

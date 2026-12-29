@@ -16,7 +16,7 @@
  */
 
 import { errorDocsUrl, isErrorCode } from "./error-codes.ts";
-import { phonePath, startThenWait, waitStopped } from "./phone/phone-not-ready.ts";
+import { phonePath, stopThenStart, waitStopped } from "./phone/phone-not-ready.ts";
 import { IDEMPOTENCY_KEY } from "./phone/phone-adb-contract.ts";
 
 export type Fix = {
@@ -251,7 +251,7 @@ function activeInstallHelp(out: Record<string, unknown>, path: string, active: {
 /** The phone setup is missing a tool. A new start runs the setup again, and the setup installs it. */
 function restartPhone(out: Record<string, unknown>, id: string | undefined) {
   if (!id) return;
-  out.fix ??= { method: "POST", path: `${phonePath(id)}/stop`, then: { ...waitStopped(id), then: startThenWait(id) } };
+  out.fix ??= stopThenStart(id);
 }
 function retrySame(out: Record<string, unknown>) {
   out.max_retries ??= 2;

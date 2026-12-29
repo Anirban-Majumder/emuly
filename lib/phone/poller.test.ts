@@ -178,6 +178,21 @@ test("auto-stop can protect more than six phones in one tick without the interac
   } finally { await f.close(); }
 });
 
+test("auto-stop stops running phones before a phone that still starts", async () => {
+  const f = fixture();
+  try {
+    f.add("phone-aaaa");
+    f.database.prepare("UPDATE phones SET state = 'booting'").run();
+    f.spaces.get("generated-phone-aaaa")!.state = "Starting";
+    f.add("phone-bbbb");
+    await updateSettings(f.asyncDatabase, 1, { allowance_core_hours: 1, auto_stop_before_empty: true });
+    const stopped: string[] = [];
+    await createStatePoller({ database: f.asyncDatabase, clock: f.clock, emit: () => {}, sync: f.service.sync,
+      autoStop: async (_user, id) => { stopped.push(id); return id; } })();
+    assert.deepEqual(stopped, ["phone-bbbb", "phone-aaaa"]);
+  } finally { await f.close(); }
+});
+
 test("a suspended GitHub account ends its booting phone and waits 6 h, while a rate limit keeps the phone booting", async () => {
   const f = fixture();
   try {

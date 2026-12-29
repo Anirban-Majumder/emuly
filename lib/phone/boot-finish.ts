@@ -1,7 +1,6 @@
 import type { Client } from "@libsql/client";
 import { transaction } from "../data/async-database.ts";
-
-export const BOOT_FAILED_DETAIL = "Android boot failed. Retry boot.";
+import { BOOT_FAILED_DETAIL } from "./phone-stage.ts";
 
 /**
  * What boot.sh's empty home screen check did (phone/scripts/boot.sh explains the race):

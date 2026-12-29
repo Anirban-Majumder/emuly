@@ -58,8 +58,11 @@ export function createStatePoller({ database, sync, autoStop, autoKeep, deliver,
     // Continue after an individual failure, but stop immediately on provider rate limits.
     let failure: unknown;
     let stopped = 0;
+    // Running phones first: a stop of a phone that starts can wait up to 120 s for GitHub.
+    const starting = new Set((await database.execute({ sql: "SELECT id FROM phones WHERE user_id = ? AND state = 'booting'", args: [userId] })).rows.map(row => String(row.id)));
+    const ordered = [...usage.running].sort((a, b) => Number(starting.has(a.id)) - Number(starting.has(b.id)));
     try {
-      for (const phone of usage.running) {
+      for (const phone of ordered) {
         // Keep it already owns the start/stop sequence and will stop at Available.
         if ((await database.execute({ sql: "SELECT 1 FROM phone_keeps WHERE phone_id = ?", args: [phone.id] })).rows[0]) continue;
         // Runs stay open while GitHub stops a phone; do not count those again.
