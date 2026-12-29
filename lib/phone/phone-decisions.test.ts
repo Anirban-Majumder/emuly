@@ -187,6 +187,15 @@ for (const { failures, status, stops } of [
   assert.equal(f.phone().state, "stopping");
 });
 
+test("only failed reads in a row end the wait of a stop", async t => {
+  const f = await pendingStart(t, ["Shutdown", "Shutdown", "Shutdown", "Shutdown", "Shutdown", "Starting"]);
+  let reads = 0;
+  f.answers.get = () => [2, 3, 5, 6].includes(++reads) ? refusal(503, "Service unavailable")() : undefined;
+  await f.service.stop(1, PHONE);
+  assert.equal(reads, 7);
+  assert.equal(f.count("stop"), 1);
+});
+
 test("a second start that GitHub refuses does not hide that the first start is pending", async t => {
   const f = await pendingStart(t, ["Starting"]);
   f.answers.start = refusal(409, "Codespace is starting");
