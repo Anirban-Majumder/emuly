@@ -1,4 +1,5 @@
 import { bootFailure, type BootFailure } from "./boot-failure.ts";
+import { SETUP_GIVE_UP_MS, SETUP_RETRY_MS } from "./phone-lifecycle.ts";
 import { phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 import { slowStartNote, STUCK_BOOT_S } from "./slow-start.ts";
 
@@ -42,7 +43,7 @@ export function bootProgress(phone: BootPhone, now: number): BootProgress {
   const clock = bootClock(phone, now);
   const step = stage === "android_setup" && phone.state_detail ? { step: phone.state_detail } : {};
   const progress = { stage, elapsed_s: secondsSince(clock.total, now), stage_elapsed_s: secondsSince(clock.stage, now), ready_at, ...step };
-  const waited = secondsSince(clock.attempt, now) ?? 0;
+  const waited = progress.elapsed_s ?? 0;
   const note = slowStartNote(waited);
   if (!note) return progress;
   return { ...progress, note, hint: waited < STUCK_BOOT_S
@@ -50,18 +51,17 @@ export function bootProgress(phone: BootPhone, now: number): BootProgress {
     : "If stage did not change for 5 min, POST stop, wait_for=stopped, then POST start. Tell the user if it fails again." };
 }
 
-/** Stored times (ISO) that a start counts from. Null: not known. */
+/** Stored times (ISO) that a start counts from. Null: not known, or the phone is not starting. */
 export type BootClock = {
-  /** The start of the whole startup. */
+  /** The start of the whole startup. It also decides if the start is slow. */
   total: string | null;
   /** The start of the current stage. */
   stage: string | null;
-  /** What decides if a start is slow: the current Android boot, or the startup before that boot. */
-  attempt: string | null;
 };
+const NO_CLOCK: BootClock = { total: null, stage: null };
 
-/** Setup gives up after 1 hour and one last try (phone-mutations.ts), so a later boot is not from that start. */
-const SETUP_LIMIT_MS = 75 * 60_000;
+/** A setup that fails for SETUP_GIVE_UP_MS gets one last try. This leaves 5 min for it, so a later boot is not from that start. */
+const SETUP_LIMIT_MS = SETUP_GIVE_UP_MS + SETUP_RETRY_MS + 5 * 60_000;
 
 /**
  * Where the clocks start. The API and the phone page both use this.
@@ -72,25 +72,27 @@ const SETUP_LIMIT_MS = 75 * 60_000;
  * before a boot it is not known.
  *
  * A retry that joins a boot in progress writes a new android_started_at (performBoot). The stage time
- * then begins again, and the total goes on.
+ * then begins again, and the total goes on. So a slow boot is measured by the total, not by the stage.
+ *
+ * Known limit: after a failed first boot, Retry boot within SETUP_LIMIT_MS of the start keeps the total
+ * of that start. The stored columns are the same as for a joined boot. The stage time is correct.
  */
 export function bootClock(phone: BootPhone, now: number): BootClock {
   const stage = phoneStage(phone);
-  if (stage === "codespace_creating") return sameClock(phone.created_at ?? null);
+  if (!STARTING.has(stage)) return NO_CLOCK;
+  if (stage === "codespace_creating") return { total: phone.created_at ?? null, stage: phone.created_at ?? null };
   const start = phone.last_started_at ?? phone.created_at ?? null;
   const startIsOver = ms(phone.android_ready_at) >= ms(start);
   if (stage === "emulator_booting") {
     // Any other android_state keeps the time of an older boot.
     const boot = phone.android_state === "booting" ? phone.android_started_at ?? null : null;
     const setupTook = (boot ? ms(boot) : now) - ms(start);
-    const total = !startIsOver && setupTook >= 0 && setupTook <= SETUP_LIMIT_MS ? start : boot;
-    return { total, stage: boot, attempt: boot ?? total };
+    return { total: !startIsOver && setupTook >= 0 && setupTook <= SETUP_LIMIT_MS ? start : boot, stage: boot };
   }
-  if (phone.state !== "booting" || stage === "keeping" || startIsOver) return sameClock(null);
-  return { total: start, stage: stage === "codespace_starting" ? phone.last_started_at ?? null : null, attempt: start };
+  if (startIsOver) return NO_CLOCK;
+  return { total: start, stage: stage === "codespace_starting" ? phone.last_started_at ?? null : null };
 }
 
-const sameClock = (since: string | null): BootClock => ({ total: since, stage: since, attempt: since });
 const ms = (time: string | null | undefined) => Date.parse(time ?? "");
 /** Whole seconds, or null when the time is not known. */
 function secondsSince(time: string | null, now: number) {

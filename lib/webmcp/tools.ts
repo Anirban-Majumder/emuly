@@ -31,7 +31,7 @@ export type ToolDeps = {
 const text = (value: unknown): ToolResult =>
   ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
-type Phone = { id: string; name: string; state: string; android_state: string; browser_url: string };
+type Phone = { id: string; name: string; state: string; android_state: string; browser_url: string; boot: { stage: string } };
 
 async function api(deps: ToolDeps, path: string, init?: { method?: string; body?: unknown }) {
   const response = await deps.fetch(path, {
@@ -67,7 +67,7 @@ async function waitReady(deps: ToolDeps, id: string, timeoutMs: number) {
     const read = await api(deps, `/v1/phones/${encodeURIComponent(id)}`);
     const phone = read.body as unknown as Phone;
     if (read.status === 200) {
-      if (phone.state === "running" && phone.android_state === "ready") return { ready: true, phone };
+      if (phone.boot.stage === "ready") return { ready: true, phone };
       if (["failed", "error", "deleted"].includes(phone.state) || phone.android_state === "failed") return { ready: false, phone };
     }
     if (deps.now() >= end) return { ready: false, phone: read.status === 200 ? phone : null };

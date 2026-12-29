@@ -25,6 +25,8 @@ export type PhoneFacts = {
 
 /** The android_error a failed stop writes (phone-mutations.ts). Shared, so the reader matches the writer. */
 export const STOP_UNCONFIRMED = "Stop could not be confirmed. Try Stop again.";
+/** The android_error of a failed boot (boot-finish.ts). Shared for the same reason. */
+export const BOOT_FAILED_DETAIL = "Android boot failed. Retry boot.";
 
 /** Stages a ready wait cannot reach without a new start. */
 export const NOT_HEADING_TO_READY = new Set<PhoneStage>(["keeping", "stopping", "stop_failed"]);
@@ -54,3 +56,6 @@ function runningStage(phone: PhoneFacts): PhoneStage {
     default: return "emulator_booting";
   }
 }
+
+/** Android failed to boot on a codespace that still runs. Not a failed setup, and not an unconfirmed stop. */
+export const androidBootFailed = (phone: PhoneFacts) => phone.state === "running" && phoneStage(phone) === "failed";

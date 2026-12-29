@@ -5,6 +5,7 @@ import { PHONE_TABS } from "../../../../../lib/shared/keyboard";
 import { idleLabel } from "../../../../../lib/shared/idle";
 import { machineRows } from "../../../../../lib/shared/machine-specs";
 import { phoneStatus } from "../../../../../lib/phone/phone-status";
+import { androidBootFailed } from "../../../../../lib/phone/phone-stage";
 import { bootClock, bootProgress, STARTING } from "../../../../../lib/phone/boot-progress";
 import Loading from "./loading";
 import { Suspense } from "react";
@@ -98,6 +99,8 @@ async function StoredPhone({ phone, user, search }: {
   const machine = machineRows(phone.machine, phone.cores);
   const hostRows = storage ? machine.map(([k, v]): [string, string] => k === "Disk" ? [k, `${storage.freeGb} GB free of ${storage.totalGb} GB`] : [k, v]) : machine;
   const status = phoneStatus(phone);
+  // GitHub did not confirm the create. The next sync can still find the codespace.
+  const noCodespace = phone.codespace_name.startsWith("pending:");
   const clock = bootClock(phone, now);
   const starting = STARTING.has(stage);
   // These end without the user, so the page shows a timer. Emuly retries a failed setup by itself.
@@ -134,17 +137,17 @@ async function StoredPhone({ phone, user, search }: {
         {!screenReady && <div className={s.sleepPhone} data-kind={status.kind} data-step={stage} aria-hidden><i />{status.kind === "stopped" && <><span>z</span><span>z</span></>}</div>}
                 {!screenReady && <h2>{status.title}</h2>}
         {inProgress && (starting
-          ? <AndroidElapsed key={clock.stage ?? clock.total ?? "none"} started={clock.stage} total={clock.total} attempt={clock.attempt} />
+          ? <AndroidElapsed key={clock.stage ?? clock.total ?? "none"} started={clock.stage} total={clock.total} />
           // A stop, a keep and a failed setup have no stored start time. The newest event is the best one.
-          : history.then(events => <AndroidElapsed key={events?.[0]?.at ?? "none"} started={events?.[0]?.at ?? null} total={clock.total} />))}
+          : history.then(events => <AndroidElapsed key={events?.[0]?.at ?? "none"} started={events?.[0]?.at ?? null} />))}
         {!screenReady && <p>{phone.state === "error" ? shortMessage(status.description) : status.description}</p>}
-        {stage === "failed" && failure && <p>{failure.retry === "automatic" ? "Emuly retries this automatically." : "Emuly does not retry this automatically."}</p>}
+        {stage === "failed" && failure?.retry === "user_action" && !noCodespace && <p>Emuly does not retry this automatically.</p>}
         <Suspense fallback={null}>{sync.then(error => error && <SyncNotice error={error} />)}</Suspense>
         {/* The one action that fits the state, next to the state it fixes. */}
         <div className={screenReady ? s.liveStageFooter : s.stageActions}>
-        {stage === "failed" && phone.state === "running" && <RetryBoot id={phone.id} />}
+        {androidBootFailed(phone) && <RetryBoot id={phone.id} />}
         {screenReady && <Pill kind={status.kind}>{status.label}</Pill>}
-        {phone.codespace_name.startsWith("pending:")
+        {noCodespace
           ? phone.state === "error" && <Link className={`${s.btn} ${s.btnTiny} ${s.btnGhost}`} href={`/app/phones/${encodeURIComponent(phone.id)}?tab=danger`}>Delete this phone</Link>
           // A stop of a phone in setup writes android_state first, while the stage is still a start.
           : <PhoneMutation id={phone.id} state={phone.keeping ? "keeping" : phone.android_state === "stopping" ? "stopping" : phone.state} prominent={phone.state === "stopped"} />}

@@ -51,3 +51,14 @@ test("setup failure categories depend on the explicit field regardless of displa
   }
   assert.equal(phoneStatus({ state: "running", android_state: "ready", setup_failed: 1 }).kind, "running");
 });
+
+test("the description shows the stored detail where it says more, and never stays empty", () => {
+  const detail = "Something that only the stored detail says.";
+  for (const fields of [{ state: "booting" }, { state: "booting", setup_failed: 1 }, { state: "error" }]) {
+    assert.equal(phoneStatus({ ...fields, state_detail: detail }).description, detail, JSON.stringify(fields));
+  }
+  for (const fields of [{ state: "booting", setup_failed: 1 }, { state: "error" }, { state: "running", android_state: "failed", state_detail: detail }]) {
+    const { description } = phoneStatus(fields);
+    assert.ok(description && description !== detail, JSON.stringify(fields));
+  }
+});
