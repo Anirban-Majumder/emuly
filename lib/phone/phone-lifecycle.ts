@@ -61,6 +61,12 @@ export const STOP_GRACE_MS = 180_000;
 export const START_GRACE_MS = 120_000;
 /** Set by an Emuly start; only such a start may keep "booting" while GitHub still says Shutdown. */
 export const START_PENDING_DETAIL = "GitHub is starting the codespace.";
+/** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
+export const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
+/** The state_detail of a setup that failed until the give-up time. Only a new start continues. */
+export const SETUP_GAVE_UP_DETAIL = "Phone setup failed for 1 hour. Emuly stopped the codespace. Start the phone to try again.";
+/** The state_detail of a setup that never finished. Only a new start continues. */
+export const SETUP_STUCK_DETAIL = "Phone setup did not finish in 30 minutes. Emuly stopped the codespace. Start the phone to try again.";
 
 /** Decide persisted phone state from a provider observation at the supplied time.
  * The service retains responsibility for guards, writes, diagnostics and remote work.

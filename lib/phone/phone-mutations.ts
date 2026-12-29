@@ -14,7 +14,7 @@ import { GitHubError, type Codespace, type createGitHubClient } from "../github/
 import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
-import { ACTIVE_GITHUB_STATES, decidePhoneTransition, decideRunChanges, nextState, phoneState, START_PENDING_DETAIL, STOP_GRACE_MS } from "./phone-lifecycle.ts";
+import { ACTIVE_GITHUB_STATES, decidePhoneTransition, decideRunChanges, nextState, phoneState, SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, START_PENDING_DETAIL, STOP_GRACE_MS } from "./phone-lifecycle.ts";
 import { candidatePhoneName, PHONE_ID } from "../shared/phone-name.ts";
 import { createDiagnostics, measure, newDiagnosticId } from "../diagnostics/diagnostics.ts";
 import { createStateCounts, stateErrorOf, type StateReason } from "../diagnostics/state-usage.ts";
@@ -113,13 +113,10 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
   const SETUP_CHECK_MS = 20_000;
   const SHUTDOWN_WAIT_MS = 120_000;
   const SHUTDOWN_POLL_MS = 3_000;
-  const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
   /** A setup that still fails this long after the start gives up and stops the codespace, so it uses no more hours. */
   const SETUP_GIVE_UP_MS = 60 * 60_000;
-  const SETUP_GAVE_UP_DETAIL = "Phone setup failed for 1 hour. Emuly stopped the codespace. Start the phone to try again.";
   /** A setup that still says "working" this long after the start is stuck (2026-12-02: 6 phones looped for hours). */
   const SETUP_WORKING_GIVE_UP_MS = 30 * 60_000;
-  const SETUP_STUCK_DETAIL = "Phone setup did not finish in 30 minutes. Emuly stopped the codespace. Start the phone to try again.";
   /** A boot that has not finished after this long is a real failure, not a slow boot. */
   const BOOT_GIVE_UP_MS = 15 * 60_000;
   /** A boot holds the lease `boot:<id>` (startBoot). A boot that died leaves it to expire after 120 s. */
