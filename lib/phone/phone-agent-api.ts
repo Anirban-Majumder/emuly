@@ -30,7 +30,7 @@ import { writableSystemView } from "./phone-system-api.ts";
 import { NOT_HEADING_TO_READY, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
 type Identity = { id: number; login?: string; authKind?: "session" | "agent"; agentKeyId?: number };
-type PhoneView = Pick<Phone, "id" | "name" | "state" | "android_state" | "idle_timeout_min"> & Partial<Pick<Phone, "codespace_name" | "last_activity_at" | "android_started_at" | "last_started_at" | "keeping" | "state_detail" | "setup_failed" | "created_at" | "android_ready_at" | "boot_note">> & { device_preset?: string; play_store?: number; location?: string | null; writable_system?: number; writable_system_at?: string | null; image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null; disk_checked_at?: string | null };
+type PhoneView = Pick<Phone, "id" | "name" | "state" | "android_state" | "idle_timeout_min"> & Partial<Pick<Phone, "codespace_name" | "last_activity_at" | "android_started_at" | "android_error" | "last_started_at" | "keeping" | "state_detail" | "setup_failed" | "created_at" | "android_ready_at" | "boot_note">> & { device_preset?: string; play_store?: number; location?: string | null; writable_system?: number; writable_system_at?: string | null; image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null; disk_checked_at?: string | null };
 const RECORDING_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const recordingGet = (phone: string, suffix: string) => ({ method: "GET", path: `/v1/phones/${encodeURIComponent(phone)}/recording/${suffix}` });
 
