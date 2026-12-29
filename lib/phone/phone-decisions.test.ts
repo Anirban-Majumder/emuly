@@ -1,7 +1,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { bootFailure } from "./boot-failure.ts";
 import { at, CODESPACE, PHONE, phoneServiceFixture } from "./phone-service-fixture.ts";
 import type { SetupResult } from "./phone-setup.ts";
+import type { PhoneFacts } from "./phone-stage.ts";
 
 /*
  * When the phone service starts, stops, retries or waits: repeated requests, late provider updates and
@@ -195,6 +197,56 @@ test("a phone whose setup gave up starts again with a new setup", async t => {
   await f.settled();
   assert.equal(f.phone().state, "running");
   assert.equal(f.phone().last_started_at, at(60 * MINUTE));
+});
+
+/** How GitHub reports the codespace when a new start begins, and who starts it. */
+for (const { name, before, begin } of [
+  { name: "a start while GitHub still reports Failed", before: "Failed", begin: "start" },
+  { name: "a start after GitHub already runs it again", before: "Available", begin: "start" },
+  { name: "a start of the stopped codespace", before: "Shutdown", begin: "start" },
+  { name: "a restart outside Emuly that sync sees", before: "Available", begin: "sync" },
+] as const) for (const old of ["a failed setup that GitHub ended", "a setup that gave up"]) test(`${name}, after ${old}, shows no old failure and runs setup at once`, async t => {
+  let runs = 0, result: "failed" | "working" = "failed";
+  const f = fixture(t, { setup: async () => { runs++; return setupResult(result); } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  if (old === "a setup that gave up") f.advance(60 * MINUTE);
+  await f.service.sync(1);
+  await f.settled();
+  if (old === "a failed setup that GitHub ended") {
+    f.codespaces.get(CODESPACE)!.state = "Failed";
+    await f.service.sync(1);
+  }
+  assert.equal(f.phone().state, "error");
+
+  f.advance(MINUTE);
+  runs = 0;
+  result = "working";
+  f.codespaces.get(CODESPACE)!.state = before;
+  const failure = () => bootFailure({ ...f.phone() as unknown as PhoneFacts,
+    setup_failed: Number(f.sqlite.prepare("SELECT count(*) AS n FROM phone_setup_attempts WHERE failed = 1").get()?.n) });
+  if (before !== "Available") {
+    // GitHub answers the start before the codespace runs, so no setup can clear the old failure yet.
+    f.answers.start = startsAs("Starting");
+    await f.service.start(1, PHONE);
+    assert.equal(f.phone().state, "booting");
+    assert.equal(failure(), null);
+    f.codespaces.get(CODESPACE)!.state = "Available";
+    await f.service.sync(1);
+  } else await (begin === "start" ? f.service.start(1, PHONE) : f.service.sync(1));
+  await f.settled();
+  assert.equal(failure(), null);
+  assert.equal(f.phone().state_detail, INSTALLING);
+  assert.ok(runs > 0, "the new setup does not wait for the old 10 minutes");
+});
+
+test("a new start does not show the old error text while an older setup check still runs", async t => {
+  const f = fixture(t, { setup: async () => "working" });
+  f.add("Available", { state: "error", state_detail: "GitHub reports Failed. Check the codespace on GitHub.", last_started_at: at(0) });
+  f.sqlite.prepare("INSERT INTO phone_setup_attempts (phone_id, failed, attempt_id) VALUES (?, 1, 'old')").run(PHONE);
+  f.sqlite.exec(`INSERT INTO coordination_leases (resource, owner, expires_at) VALUES ('setup:${PHONE}', 'another server', 9e15)`);
+  await f.service.sync(1);
+  assert.equal(f.phone().state, "booting");
+  assert.equal(f.phone().state_detail, INSTALLING);
 });
 
 test("a refused start leaves the phone stopped with GitHub's reason, and the next start works", async t => {

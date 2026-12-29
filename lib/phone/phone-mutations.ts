@@ -439,7 +439,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     // A concurrent start or stop can make the GitHub snapshot stale before sync acquires the lease.
     if (expectedState !== undefined && previous.state !== expectedState) return;
     const isKeeping = previous.keeping === 1;
-    const failedSetup = previous.failed_setup === 1;
+    // GitHub can end a failed setup with an error, which keeps its attempt row. A start from error is a new attempt.
+    const failedSetup = previous.failed_setup === 1 && previous.state !== "error";
     const stopTs = previous.stop_ts ? Date.parse(previous.stop_ts) : NaN;
     const { state, detail, lastStarted, lastStopped, retention } = decidePhoneTransition({
       previous, codespace, androidState: previous.android_state,
@@ -448,7 +449,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
     });
     await trackRun(previous, codespace, state, source, queries);
     const resetAndroid = ["stopped", "deleted", "stopping"].includes(state);
-    if (resetAndroid) {
+    if (resetAndroid || (previous.state === "error" && state === "booting")) {
       await queries.execute({ sql: "DELETE FROM phone_setup_attempts WHERE phone_id = ?", args: [id] });
     }
 
@@ -604,9 +605,14 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         const result = await diagnostics.scope(operationId.value, () => measure("github_start", () => github.startCodespace(userId, id)));
         // Show the start at once; the transition keeps "booting" while GitHub still reports Shutdown.
         const startedAt = iso();
-        const started = await database.execute({ sql: `UPDATE phones SET state = 'booting', state_detail = ?, last_started_at = ?
-          WHERE user_id = ? AND id = ? AND state IN ('stopped', 'error')`, args: [START_PENDING_DETAIL, startedAt, userId, id] });
-        if (started.rowsAffected) {
+        // One round trip and one transaction: the new attempt must not show or wait for the failed setup of the old one.
+        const [, started] = await database.batch([
+          { sql: `DELETE FROM phone_setup_attempts WHERE phone_id = ?
+            AND EXISTS (SELECT 1 FROM phones WHERE user_id = ? AND id = ? AND state = 'error')`, args: [id, userId, id] },
+          { sql: `UPDATE phones SET state = 'booting', state_detail = ?, last_started_at = ?
+            WHERE user_id = ? AND id = ? AND state IN ('stopped', 'error')`, args: [START_PENDING_DETAIL, startedAt, userId, id] },
+        ], "write");
+        if (started!.rowsAffected) {
           states.record({ from: stored.state, to: "booting", reason: "user", since: stored.last_stopped_at });
         } else {
           // Reconciliation may have moved the phone on while GitHub accepted the start.
