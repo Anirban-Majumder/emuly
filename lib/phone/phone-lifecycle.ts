@@ -94,7 +94,7 @@ function startedRecently(phone: Pick<LifecyclePhone, "state" | "last_started_at"
     && now - Date.parse(phone.last_started_at) < START_GRACE_MS;
 }
 /**
- * The states of a wake before Available. GitHub accepts a stop in Queued but ignores it (measured 29 Dec 2026, 2 of 2).
+ * The states of a wake before Available. GitHub accepts a stop in Starting but ignores it (measured 29 Dec 2026, 3 of 3).
  * Not Provisioning, the first state of a new codespace: it takes longer, and the hours budget stops phones in turn.
  */
 const NOT_UP_YET: readonly string[] = ["Shutdown", "Queued", "Starting"];
