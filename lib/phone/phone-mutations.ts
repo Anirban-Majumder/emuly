@@ -628,10 +628,11 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         const result = await diagnostics.scope(operationId.value, () => measure("github_start", () => github.startCodespace(userId, id)));
         // Show the start at once; the transition keeps "booting" while GitHub still reports Shutdown.
         const startedAt = iso();
-        // GitHub accepted a start, so the codespace did not run and any setup belongs to an old start. Forget it in the
-        // same write: the new start must not show its failure, wait for its retry, or get its late result.
+        // In the same write, forget the setup of an old start: the new start must not show its failure, wait for its
+        // retry, or get its late result. A booting phone can still have a valid setup, for example after a short Unavailable.
         const [, started] = await database.batch([
-          { sql: "DELETE FROM phone_setup_attempts WHERE phone_id = ?", args: [id] },
+          { sql: `DELETE FROM phone_setup_attempts WHERE phone_id = ?
+            AND (failed = 1 OR EXISTS (SELECT 1 FROM phones WHERE id = ? AND state = 'error'))`, args: [id, id] },
           { sql: `UPDATE phones SET state = 'booting', state_detail = ?, last_started_at = ?
             WHERE user_id = ? AND id = ? AND state IN ('stopped', 'error')`, args: [START_PENDING_DETAIL, startedAt, userId, id] },
         ], "write");

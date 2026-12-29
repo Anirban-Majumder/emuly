@@ -498,6 +498,22 @@ test("a setup that still runs keeps its result when GitHub reports an unknown st
   assert.equal(runs, 1);
 });
 
+test("a second start during a short GitHub problem keeps the setup that still runs", async t => {
+  const result = Promise.withResolvers<"ready">();
+  let runs = 0;
+  const f = fixture(t, { setup: async () => { runs++; return result.promise; } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await until(() => runs, "the setup to begin");
+  f.codespaces.get(CODESPACE)!.state = "Unavailable";
+  f.answers.start = startsAs("Starting");
+  await f.service.start(1, PHONE);
+  result.resolve("ready");
+  await f.settled();
+  assert.equal(f.phone().state, "running");
+  assert.equal(runs, 1);
+});
+
 test("a setup of the old start cannot write its failure into a new start", async t => {
   const old = Promise.withResolvers<"working">();
   let runs = 0;
