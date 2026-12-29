@@ -721,6 +721,25 @@ test("waitResult: ready needs the ready stage; running and stopped read only the
   }
 });
 
+test("a start that leaves a failed Android boot as it was does not say that the phone starts", async () => {
+  const failed = { ...stored, state: "running", android_state: "failed", android_error: "Android boot failed. Retry boot." };
+  const start = async (after: typeof stored) => {
+    let row: typeof stored = failed;
+    const { api } = fixture({ phone: async () => row, service: { start: async (_u, id) => { row = after; return id; }, stop: async (_u, id) => id } });
+    const response = await api.start(post(`/v1/phones/${stored.id}/start`, undefined, { origin: "https://emuly.test" }), stored.id);
+    assert.equal(response.status, 202);
+    return response.json();
+  };
+  const same = await start(failed);
+  assert.equal(same.status, "failed");
+  assert.match(same.message, /does not boot it again/);
+  assert.equal(same.fix.path, `/v1/phones/${stored.id}/stop`);
+  // GitHub had stopped the codespace, so this start is a real one.
+  const real = await start({ ...stored, state: "booting", android_state: "idle" });
+  assert.equal(real.status, "starting");
+  assert.equal(real.fix, undefined);
+});
+
 test("an adb input error names args or timeout_s", async () => {
   const { api } = fixture({ user: async () => ({ id: 7, authKind: "agent", agentKeyId: 42 }) });
   for (const [body, field] of [[{ args: "shell ls" }, "args"], [{ args: ["shell", "ls"], timeout_s: "soon" }, "timeout_s"]] as const) {

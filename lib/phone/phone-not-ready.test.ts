@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { bootProgress } from "./boot-progress.ts";
 import { phoneNotReady } from "./phone-not-ready.ts";
 import { V1_ROUTES } from "../v1-routes.ts";
 
@@ -56,4 +57,15 @@ test("phone_not_ready gives the next step for each phone state", () => {
     if (first === WAIT_STOPPED || fix.path.endsWith("/stop")) assert.doesNotMatch(String(body.message), /starting/, label);
     assertRoute(fix);
   }
+});
+
+test("after a failed Android boot, the fix is stop, wait, start, wait, and the hint is boot.hint", () => {
+  const stored = { state: "running", android_state: "failed", android_error: "Android boot failed. Retry boot." };
+  const { body, headers } = phoneNotReady("p-1", stored);
+  const steps: string[] = [];
+  for (let fix = body.fix as Fix | undefined; fix; fix = fix.then) steps.push(`${fix.method} ${fix.path}`);
+  assert.deepEqual(steps, ["POST /v1/phones/p-1/stop", WAIT_STOPPED, START, WAIT_READY]);
+  assertRoute(body.fix as Fix);
+  assert.equal(body.hint, bootProgress({ id: "p-1", ...stored }, 0).hint);
+  assert.equal(headers, undefined, "a wait alone does not help");
 });

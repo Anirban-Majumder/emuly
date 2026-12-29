@@ -342,3 +342,24 @@ function create(f: Fixture) {
 function creation(f: Fixture, id?: string) {
   return f.sqlite.prepare("SELECT outcome FROM phone_creations WHERE phone_id = coalesce(?, phone_id)").get(id ?? null)?.outcome;
 }
+
+// boot.hint, phone_not_ready and the start reply send an agent through a stop, because of this.
+test("a start does not boot Android again when a boot failed on a running codespace", async t => {
+  const runs: string[] = [];
+  const f = fixture(t, { setup: async () => { runs.push("setup"); return "ready"; },
+    runner: async (_user, _id, path) => { runs.push(path); return Response.json({ booted: true, stopped: true }); } });
+  f.add("Available", { state: "running", android_state: "failed", android_error: "Android boot failed. Retry boot.",
+    android_started_at: at(-MINUTE), last_started_at: at(-MINUTE) });
+  await f.service.start(1, PHONE);
+  await f.service.sync(1);
+  await f.settled();
+  assert.deepEqual([f.phone().state, f.phone().android_state, runs, f.count("start")], ["running", "failed", [], 0]);
+
+  // Stop, wait for Shutdown, then start: this does boot Android again.
+  await f.service.stop(1, PHONE);
+  f.codespaces.get(CODESPACE)!.state = "Shutdown";
+  await f.service.sync(1);
+  await f.service.start(1, PHONE);
+  await f.settled();
+  assert.deepEqual([f.phone().state, f.phone().android_state, runs], ["running", "ready", ["/stop", "setup", "/boot"]]);
+});

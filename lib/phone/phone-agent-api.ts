@@ -25,7 +25,7 @@ import { bootProgress } from "./boot-progress.ts";
 import { browserUrl, openPhone, tellUser } from "./open-phone.ts";
 import { checkScreenFirst } from "../agent-help.ts";
 import { noteAdbArgs } from "../agent-hints.ts";
-import { phoneNotReady } from "./phone-not-ready.ts";
+import { androidBootFailed, bootAgain, phoneNotReady } from "./phone-not-ready.ts";
 import { writableSystemView } from "./phone-system-api.ts";
 import { NOT_HEADING_TO_READY, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
@@ -333,7 +333,10 @@ export function createPhoneAgentApi({ user, phones, phone, service, adb, uploadT
       if (operation === "stop") await (service.requestStop ?? service.stop)(identity.id, id);
       // A dashboard session is a person; an agent key is not (phones.home_repair).
       else await service.start(identity.id, id, identity.authKind === "session");
-      return json({ ...tell, ...changeAccepted(id, operation), ...open }, 202);
+      // This start boots Android only if GitHub had stopped the codespace, so read the phone again.
+      const after = operation === "start" && stored && androidBootFailed(stored) ? await phone(identity.id, id).catch(() => undefined) : undefined;
+      const stillFailed = after && androidBootFailed(after) ? { status: phoneStage(after), ...bootAgain(id, after) } : {};
+      return json({ ...tell, ...changeAccepted(id, operation), ...stillFailed, ...open }, 202);
     } catch (error) {
       return fail(identity, error, `The ${operation} request could not be confirmed. Check the phone before retrying.`);
     }
