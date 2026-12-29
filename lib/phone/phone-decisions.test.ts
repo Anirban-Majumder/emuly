@@ -279,6 +279,26 @@ for (const github of ["Shutdown", "Available"]) for (const [name, touch] of [
   assert.equal(setups > 0, github === "Available");
 });
 
+test("a stop during a start shows stopped as soon as GitHub reports Shutdown, although the start watch still holds the watch", async t => {
+  const startWatch = Promise.withResolvers<void>();
+  let startWatchEnded = false;
+  // The first poll after the stop lets the start watch see that the phone stops, and end.
+  const f: Fixture = fixture(t, { sleep: async ms => {
+    if (ms !== POLL) return startWatch.promise;
+    if (!f.count("stop") || startWatchEnded) return;
+    startWatchEnded = true;
+    startWatch.resolve();
+    await until(async () => !await leaseHeld(f.database, `watch:${PHONE}`), "the start watch to end");
+  } });
+  f.add("Shutdown");
+  f.answers.start = startsAs("Shutdown");
+  await f.service.start(1, PHONE);
+  f.codespaces.get(CODESPACE)!.state = "Available";
+  f.answers.stop = () => { f.codespaces.get(CODESPACE)!.state = "Shutdown"; return undefined; };
+  await f.service.stop(1, PHONE);
+  await until(() => f.phone().state === "stopped", "the watch to see the end of the stop, without a sync");
+});
+
 test("stopAll stops a running phone before it waits for a phone that starts", async t => {
   let polls = 0;
   // The stop watch of the running phone polls too, so let a few polls pass and park the rest.

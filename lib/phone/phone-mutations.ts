@@ -526,8 +526,14 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
 
   /** After GitHub accepts a stop, watch until Shutdown, so "stopped" (and phone.stopped) comes in seconds, not at the next poller run. */
   const watchStop = (userId: number, id: string) => independentWork(async () => {
-    try { await withLease(database, `watch:${id}`, () => pollStop(userId, id)); }
-    catch { /* The poller still reconciles. */ }
+    // After a stop during a start, the start watch can hold the lease until its next step (START_WATCH_MS). So try again.
+    for (let attempt = 1; ; attempt++) {
+      try { return await withLease(database, `watch:${id}`, () => pollStop(userId, id)); }
+      catch (error) {
+        if (!(error instanceof CoordinationBusyError) || attempt === 3) return; // The poller still reconciles.
+        await sleep(STOP_WATCH_MS);
+      }
+    }
   });
   async function pollStop(userId: number, id: string) {
     const deadline = clock() + STOP_WATCH_DEADLINE_MS;
