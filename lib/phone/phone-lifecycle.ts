@@ -88,6 +88,19 @@ export const STOP_GRACE_MS = 180_000;
 export const START_GRACE_MS = 120_000;
 /** Set by an Emuly start; only such a start may keep "booting" while GitHub still says Shutdown. */
 export const START_PENDING_DETAIL = "GitHub is starting the codespace.";
+/** GitHub answers a start before it leaves Shutdown. Until then, Shutdown does not mean that the phone is stopped. */
+function startPending(phone: Pick<LifecyclePhone, "state" | "state_detail" | "last_started_at">, now: number): boolean {
+  return phone.state === "booting" && phone.state_detail === START_PENDING_DETAIL && phone.last_started_at !== null
+    && now - Date.parse(phone.last_started_at) < START_GRACE_MS;
+}
+/**
+ * The next step of an accepted stop. "wait": GitHub accepted a start but still reports Shutdown. A stop
+ * now would do nothing, and the codespace would then start. "already": GitHub stops it, so send no stop.
+ */
+export function decideStop(phone: Parameters<typeof startPending>[0], codespaceState: string, now: number): "wait" | "already" | "request" {
+  if (codespaceState === "Shutdown" && startPending(phone, now)) return "wait";
+  return ["Shutdown", "ShuttingDown"].includes(codespaceState) ? "already" : "request";
+}
 /** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
 export const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
 /** The state_detail of a setup that failed until the give-up time. Only a new start continues. */
@@ -108,18 +121,16 @@ export function decidePhoneTransition({ previous, codespace, androidState, setup
   // codespace means someone restarted it outside Emuly, so resume the normal setup path.
   const stillStopping = previous.state === "stopping" && (mapped === "stopping"
     || (mapped === "booting" && stopRequestedAt !== null && now - stopRequestedAt < STOP_GRACE_MS));
-  // GitHub answers a start before it leaves Shutdown. Keep showing the start until it moves.
-  const startPending = previous.state === "booting" && mapped === "stopped" && previous.state_detail === START_PENDING_DETAIL
-    && previous.last_started_at !== null
-    && now - Date.parse(previous.last_started_at) < START_GRACE_MS;
+  // Keep showing the start until GitHub leaves Shutdown.
+  const stillStarting = mapped === "stopped" && startPending(previous, now);
   const state = codespace.state === "Available" && previous.state === "running" && !needsSetup ? "running"
-    : stillStopping ? "stopping" : startPending ? "booting" : mapped;
+    : stillStopping ? "stopping" : stillStarting ? "booting" : mapped;
   const started = ["Available", "Starting"].includes(codespace.state);
   const lastStarted = started && ["stopped", "error"].includes(previous.state) ? new Date(now).toISOString() : previous.last_started_at;
   const lastStopped = state === "stopped" && previous.state !== "stopped" ? new Date(now).toISOString() : previous.last_stopped_at;
   const retention = state === "stopped" ? retentionExpiry({ ...previous, last_stopped_at: lastStopped,
     retention_at: codespace.retention_expires_at ?? (previous.state === "stopped" ? previous.retention_at : null) }) : null;
-  const detail = startPending ? START_PENDING_DETAIL : state === "running" ? null : codespace.state === "Available"
+  const detail = stillStarting ? START_PENDING_DETAIL : state === "running" ? null : codespace.state === "Available"
     ? (setupFailure ?? (setupAvailable ? "Installing Android and starting the runner. The first setup takes several minutes."
       : "Codespace available. Phone setup is not connected yet."))
     : codespace.state === "Unavailable" ? "GitHub reports the codespace as Unavailable. This is usually short. If it stays for 5 minutes, choose Stop, then Start."

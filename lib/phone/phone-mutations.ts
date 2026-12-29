@@ -14,7 +14,7 @@ import { GitHubError, type Codespace, type createGitHubClient } from "../github/
 import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
-import { createDefinitelyFailed, decideBootResult, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart,
+import { createDefinitelyFailed, decideBootResult, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart, decideStop,
   KEEP_MAX_MS, phoneState, SETUP_CHECK_MS, SETUP_FAILURE_DETAIL, SETUP_RETRY_MS, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
 import { candidatePhoneName, PHONE_ID } from "../shared/phone-name.ts";
 import { createDiagnostics, measure, newDiagnosticId } from "../diagnostics/diagnostics.ts";
@@ -106,6 +106,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
   // diagnostics.reconcile() and prune() run once a minute in the scheduler (scheduler-parts.ts, reconcile.ts), not here.
   const iso =() => new Date(clock()).toISOString();
   const setupWorking = new Map<string, number>();
+  /** How often a start or a stop asks GitHub while the codespace is still in the state before it. */
   const SHUTDOWN_POLL_MS = 3_000;
   /** A boot holds the lease `boot:<id>` (startBoot). A boot that died leaves it to expire after 120 s. */
   const bootingNow = (id: string) => leaseHeld(database, `boot:${id}`);
@@ -234,6 +235,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       const attempt = await transaction(database, async queries => {
         const current = await phone(userId, id, queries);
         if (current.state !== "booting" || current.codespace_name !== codespaceName) return;
+        // A stop waited for this codespace (stopPendingStart) and stops it now. A dead stop frees the lease after 120 s.
+        if (current.android_state === "stopping" && await busy.held(id, queries)) return;
         wake = current.last_stopped_at !== null;
         preset = current.device_preset ?? DEFAULT_DEVICE_PRESET;
         playStore = current.play_store === 1;
@@ -360,7 +363,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         continue;
       }
       errors = 0;
-      if (reply.state !== seen || reply.state === "Available") await apply(userId, id, reply, "reconciled");
+      // A stop can end while this read is on its way. Then the old reply must not start the phone again.
+      if (reply.state !== seen || reply.state === "Available") await apply(userId, id, reply, "reconciled", "booting");
       seen = reply.state;
       if (reply.state === "Available") return;
     }
@@ -643,22 +647,24 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       operationId.value = await diagnostics.operation(userId, id, "stop");
       diagnostics.mark(operationId.value, "stop_intent", { initiator: automatic ? "hours_budget" : bulk ? "stop_all" : "owner" });
       const current = await github.getCodespace(userId, id);
-      if (["Shutdown", "ShuttingDown"].includes(current.state)) {
+      const step = decideStop(stored, current.state, clock());
+      if (step === "already") {
         await apply(userId, id, current);
       } else {
         await apply(userId, id, current, "reconciled");
+        const finish = () => step === "wait" ? stopPendingStart(userId, id, stored, automatic, operationId.value, lock)
+          : finishStop(userId, id, stored, automatic, operationId.value, lock);
         if (runner) await database.execute({ sql: "UPDATE phones SET android_state = 'stopping' WHERE id = ?", args: [id] });
         if (detach) {
           // Answer now. The Android save and the GitHub stop run on; the state and the
           // phone.stopped event tell the caller when they finish.
           handOff();
-          const detached = operationId.value;
           background(independentWork(async () => {
             try {
-              await finishStop(userId, id, stored, automatic, detached, lock);
+              await finish();
               await event(userId, id, "step", "stop accepted");
             } catch (error) {
-              void diagnostics.finish(detached, "unknown");
+              void diagnostics.finish(operationId.value, "unknown");
               await stopFailed(userId, id, error);
               return;
             } finally { await lock.release(); }
@@ -666,7 +672,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
           }));
           return id;
         }
-        await finishStop(userId, id, stored, automatic, operationId.value, lock);
+        await finish();
       }
       await event(userId, id, "step", "stop accepted");
       if ((await phone(userId, id)).state === "stopping") background(watchStop(userId, id));
@@ -680,8 +686,28 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       android_error = ? WHERE user_id = ? AND id = ? AND android_state = 'stopping'`, args: [STOP_UNCONFIRMED, userId, id] });
     const message = error instanceof GitHubError ? redact(error.message)
       : "The phone request could not be confirmed. Refresh to check its state before trying again.";
-    await database.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [message, userId, id] });
+    // Keep the text of a pending start. Without it, the next sync takes GitHub's Shutdown for the end of a phone that still starts.
+    await database.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ? AND NOT (state = 'booting' AND state_detail IS ?)",
+      args: [message, userId, id, START_PENDING_DETAIL] });
     await failureEvent(userId, id, "stop", error, message);
+  }
+
+  /**
+   * Stop a phone whose start GitHub accepted but still reports as Shutdown. Wait until the codespace starts,
+   * then stop it as usual. If it does not start in START_GRACE_MS, the phone is stopped. The caller holds the
+   * phone lease, so the row stays `booting` and no other start, stop or sync changes it.
+   */
+  async function stopPendingStart(userId: number, id: string, stored: StoredPhone, automatic: Automatic, diagnosticOperation: string | undefined, lock: HeldLease) {
+    let current: Codespace;
+    let step: ReturnType<typeof decideStop>;
+    do {
+      await sleep(SHUTDOWN_POLL_MS);
+      current = await github.getCodespace(userId, id);
+      step = decideStop(stored, current.state, clock());
+    } while (step === "wait");
+    await lock.assertHeld();
+    await apply(userId, id, current, step === "already" ? "emuly" : "reconciled");
+    if (step === "request") await finishStop(userId, id, stored, automatic, diagnosticOperation, lock);
   }
 
   /** The states from which a finished stop may set `stopping`. Never a deleted or stopped phone. */

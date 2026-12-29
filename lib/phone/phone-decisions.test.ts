@@ -1,7 +1,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { bootFailure } from "./boot-failure.ts";
-import { at, CODESPACE, PHONE, phoneServiceFixture } from "./phone-service-fixture.ts";
+import { leaseHeld } from "../data/coordination.ts";
+import { at, CODESPACE, PHONE, phoneServiceFixture, until } from "./phone-service-fixture.ts";
 import type { SetupResult } from "./phone-setup.ts";
 import type { PhoneFacts } from "./phone-stage.ts";
 
@@ -66,6 +67,136 @@ for (const [name, polls, github, state] of [
   assert.equal(waits, 40);
   assert.equal(startedFrom, github);
   assert.equal(f.phone().state, state);
+});
+
+// A stop while GitHub still reports Shutdown after an accepted start
+
+/**
+ * A start that GitHub accepted but still reports as Shutdown. Each poll of the stop takes 3 s and moves
+ * GitHub to the next state of `then`; the last state stays. The watch loops stay parked.
+ */
+async function pendingStart(t: TestContext, then: string[], options?: Options) {
+  let polls = 0, stopEnded = false;
+  const f = fixture(t, { sleep: async ms => {
+    if (ms !== POLL || stopEnded || f.count("stop")) return new Promise(() => {});
+    f.advance(POLL);
+    polls++;
+    f.codespaces.get(CODESPACE)!.state = then.shift() ?? f.codespaces.get(CODESPACE)!.state;
+  }, ...options });
+  f.add("Shutdown");
+  f.answers.start = startsAs("Shutdown");
+  await f.service.start(1, PHONE);
+  f.advance(SECOND);
+  return { ...f, polls: () => polls,
+    /** The stop, also its detached part, has ended: the phone lease is free. */
+    async stopped() { await until(async () => !await leaseHeld(f.database, `phone:${PHONE}:busy`), "the stop to end"); stopEnded = true; } };
+}
+
+for (const [name, stop] of [
+  ["stop", f => f.service.stop(1, PHONE)], ["requestStop", f => f.service.requestStop(1, PHONE)],
+  ["stopAll", f => f.service.stopAll(1)], ["autoStop", f => f.service.autoStop(1, PHONE)], ["idleStop", f => f.service.idleStop(1, PHONE)],
+] as [string, (f: Fixture) => Promise<unknown>][]) test(`${name} right after a start waits until GitHub leaves Shutdown, then stops the codespace`, async t => {
+  let setups = 0;
+  const f = await pendingStart(t, ["Shutdown", "Starting"], { setup: async () => { setups++; return "working"; } });
+  await stop(f);
+  await f.stopped();
+  assert.equal(f.count("stop"), 1, "GitHub got the stop");
+  assert.equal(f.polls(), 2);
+  assert.equal(f.phone().state, "stopping");
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM runs").get()?.n, 1, "the hours of the short run count");
+  assert.equal(f.events().filter(message => message === "stop accepted").length, 1);
+  // GitHub still reports the start for a moment. The phone must not come back.
+  f.codespaces.get(CODESPACE)!.state = "Available";
+  await f.service.sync(1);
+  await f.settled();
+  assert.equal(f.phone().state, "stopping");
+  assert.equal(setups, 0);
+});
+
+const START_PENDING = "GitHub is starting the codespace.";
+const noStopYet = (f: Fixture) => assert.deepEqual([f.count("stop"), f.phone().state, f.phone().state_detail], [0, "booting", START_PENDING]);
+
+test("a stop that waits for a start answers at once, blocks other requests, and starts no setup", async t => {
+  const reads = Promise.withResolvers<undefined>();
+  let setups = 0;
+  const f = await pendingStart(t, ["Available"], { setup: async () => { setups++; return "ready"; }, runner: async () => Response.json({ stopped: true }) });
+  let first = true;
+  f.answers.get = () => { if (first) { first = false; return undefined; } return reads.promise; };
+  assert.equal(await f.service.requestStop(1, PHONE), PHONE);
+  noStopYet(f);
+  assert.equal(f.phone().android_state, "stopping");
+  await assert.rejects(f.service.stop(1, PHONE), /already in progress/);
+  await assert.rejects(f.service.start(1, PHONE), /already in progress/);
+  await f.service.sync(1);
+  noStopYet(f);
+  reads.resolve(undefined);
+  await f.stopped();
+  await f.settled();
+  assert.equal(f.count("stop"), 1);
+  assert.equal(f.phone().state, "stopping");
+  assert.equal(setups, 0);
+});
+
+test("a start that GitHub never carries out ends as stopped, and a late reply does not bring it back", async t => {
+  const late = Promise.withResolvers<Response>();
+  let watched = false;
+  const f = await pendingStart(t, [], { sleep: async ms => {
+    if (ms === POLL) f.advance(POLL);
+    else if (!watched) watched = true;
+    else await new Promise(() => {});
+  } });
+  // The start watch has read GitHub before the stop, and its reply is slow.
+  f.answers.get = () => { delete f.answers.get; return late.promise; };
+  await until(() => !f.answers.get, "the start watch to ask GitHub");
+  const reads = f.count("get"), from = f.now();
+  await f.service.stop(1, PHONE);
+  assert.equal(f.count("get") - reads, 41);
+  assert.equal(f.now() - from, 40 * POLL, "until 120 s after the start");
+  assert.equal(f.count("stop"), 0);
+  assert.equal(f.phone().state, "stopped");
+  late.resolve(Response.json({ id: 41, name: CODESPACE, state: "Available" }));
+  await until(async () => !await leaseHeld(f.database, `watch:${PHONE}`), "the start watch to end");
+  assert.equal(f.phone().state, "stopped");
+});
+
+test("a stop that waits for a start sends no stop when GitHub shuts the codespace down", async t => {
+  const f = await pendingStart(t, ["ShuttingDown"]);
+  await f.service.stop(1, PHONE);
+  assert.equal(f.count("stop"), 0);
+  assert.equal(f.phone().state, "stopping");
+});
+
+test("a stop that fails while it waits keeps the start visible, and the next stop works", async t => {
+  const f = await pendingStart(t, ["Shutdown", "Starting"], { runner: async () => Response.json({ stopped: true }) });
+  let reads = 0;
+  f.answers.get = () => ++reads === 2 ? refusal(503, "Service unavailable")() : undefined;
+  await assert.rejects(f.service.stop(1, PHONE), /Service unavailable/);
+  noStopYet(f);
+  assert.equal(f.phone().android_state, "failed");
+  assert.equal(f.events().at(-1), "Service unavailable");
+  await f.service.sync(1);
+  noStopYet(f);
+  await f.service.stop(1, PHONE);
+  assert.equal(f.count("stop"), 1);
+  assert.equal(f.phone().state, "stopping");
+});
+
+test("a stop that loses the phone lease while it waits stops nothing", async t => {
+  const f = await pendingStart(t, ["Starting"]);
+  let reads = 0;
+  f.answers.get = () => {
+    if (++reads === 2) f.sqlite.exec(`UPDATE coordination_leases SET owner = 'another server' WHERE resource = 'phone:${PHONE}:busy'`);
+    return undefined;
+  };
+  await assert.rejects(f.service.stop(1, PHONE), /Another request is already in progress/);
+  noStopYet(f);
+});
+
+test("a stop of a running phone asks GitHub for its state once", async t => {
+  const f = fixture(t);
+  f.add("Available", { state: "running", last_started_at: at(-SECOND) });
+  await f.service.stop(1, PHONE);
+  assert.deepEqual(f.calls, ["get", "stop"]);
 });
 
 // Repeated requests
