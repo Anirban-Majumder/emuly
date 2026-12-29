@@ -5,6 +5,7 @@ import { PHONE_TABS } from "../../../../../lib/shared/keyboard";
 import { idleLabel } from "../../../../../lib/shared/idle";
 import { machineRows } from "../../../../../lib/shared/machine-specs";
 import { phoneStatus } from "../../../../../lib/phone/phone-status";
+import { phoneStage, type PhoneStage } from "../../../../../lib/phone/phone-stage";
 import Loading from "./loading";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
@@ -76,12 +77,16 @@ export default function PhonePage(props: Props) {
 /** Never a real view version (those are 0 or more), so the first stream message renders the page again. */
 const UNKNOWN_VERSION = -1;
 
+/** Stages that end without the user. The page shows a timer. */
+const IN_PROGRESS = new Set<PhoneStage>(["codespace_creating", "codespace_starting", "android_setup", "emulator_booting", "keeping", "stopping"]);
+
 async function StoredPhone({ phone, user, search }: {
   phone: Phone;
   user: { id: number; login: string; initials: string; avatarUrl: string | null; authKind: "session" | "agent" };
   search: Promise<{ tab?: string }>;
 }) {
-  const screenReady = !phone.keeping && phone.state === "running" && phone.android_state === "ready";
+  const stage = phoneStage(phone);
+  const screenReady = stage === "ready";
   const linksPush = linksPushOn(phone.runner_version, runnerEventsUrl(process.env.EMULY_BASE_URL));
   const { tab: rawTab } = await search;
   const tab = (rawTab && tabSet.has(rawTab) ? rawTab : "log") as Tab;
@@ -95,16 +100,17 @@ async function StoredPhone({ phone, user, search }: {
   const hostRows = storage ? machine.map(([k, v]): [string, string] => k === "Disk" ? [k, `${storage.freeGb} GB free of ${storage.totalGb} GB`] : [k, v]) : machine;
   const status = phoneStatus(phone);
   const androidBooting = phone.state === "running" && phone.android_state === "booting";
-  const inProgress = Boolean(phone.keeping) || ["pending", "booting", "stopping"].includes(phone.state);
+  // Emuly retries a failed setup by itself, so that phone is still on its way.
+  const inProgress = IN_PROGRESS.has(stage) || (stage === "failed" && phone.state === "booting");
   // Start reads together. Only the saved quality should hold up a ready screen.
   const savedQuality = screenReady ? optionalRead("quality", streamQuality(asyncDb(), user.id)) : undefined;
   const sync = lastSyncError(user.id);
   const phones = optionalRead("phone list", listPhones(user.id));
-  const history = tab === "log" || androidBooting || inProgress ? optionalRead("activity log", phoneEvents(user.id, phone.id)) : Promise.resolve([]);
+  const history = tab === "log" || inProgress ? optionalRead("activity log", phoneEvents(user.id, phone.id)) : Promise.resolve([]);
   const links = linksPush && phone.state === "running" ? optionalRead("links", storedLinks(asyncDb(), user.id, phone.id)) : Promise.resolve(null);
   const star = screenReady ? starPrompt(asyncDb(), user.id).catch(() => false) : null;
-  const mood = screenReady ? "ready" as const : phone.state === "stopped" && !phone.keeping ? "stopped" as const
-    : inProgress || androidBooting ? "starting" as const : null;
+  const mood = screenReady ? "ready" as const : stage === "stopped" ? "stopped" as const
+    : inProgress ? "starting" as const : null;
   return <>
     <Suspense fallback={null}>
       {phones.then(items => <KeyboardTools phones={(items ?? [phone]).map(item => ({ id: item.id, name: item.name }))} />)}
@@ -125,25 +131,23 @@ async function StoredPhone({ phone, user, search }: {
       <section className={`${s.stage} ${s.disconnected} ${screenReady ? s.liveStage : ""}`} aria-label="Phone screen">
         {savedQuality?.then(quality =>
           <PhoneScreen key={phone.id} id={phone.id} resting={false} aspect={screenAspect(phone.device_preset)} live quality={quality} elements={elements} />)}
-        {!screenReady && <div className={s.sleepPhone} data-kind={status.kind} data-step={phone.keeping ? "keeping" : phone.state === "running" ? `android-${phone.android_state}` : phone.state} aria-hidden><i />{status.kind === "stopped" && <><span>z</span><span>z</span></>}</div>}
+        {!screenReady && <div className={s.sleepPhone} data-kind={status.kind} data-step={stage} aria-hidden><i />{status.kind === "stopped" && <><span>z</span><span>z</span></>}</div>}
                 {!screenReady && <h2>{status.title}</h2>}
-        {(androidBooting || inProgress) && history.then(events => {
+        {inProgress && history.then(events => {
           const stepStarted = androidBooting ? phone.android_started_at : events?.[0]?.at ?? null;
           // When the person (or an agent) clicked Create or Wake: the newest such event.
           const runStarted = events?.find(e => /^(create|start) requested\b/.test(e.parts.map(p => p.value).join("")))?.at ?? null;
           return <AndroidElapsed key={stepStarted ?? "none"} started={stepStarted} total={runStarted} />;
         })}
-        {phone.state === "running" && phone.android_state === "failed" && <p>{phone.android_error}</p>}
-        {(phone.state !== "running" || Boolean(phone.keeping)) && <>
-        <p>{phone.state === "error" ? shortMessage(status.description) : status.description}</p>
-        </>}
+        {!screenReady && <p>{phone.state === "error" ? shortMessage(status.description) : status.description}</p>}
         <Suspense fallback={null}>{sync.then(error => error && <SyncNotice error={error} />)}</Suspense>
         {/* The one action that fits the state, next to the state it fixes. */}
         <div className={screenReady ? s.liveStageFooter : s.stageActions}>
-        {phone.state === "running" && phone.android_state === "failed" && <RetryBoot id={phone.id} />}
+        {stage === "failed" && phone.state === "running" && <RetryBoot id={phone.id} />}
         {screenReady && <Pill kind={status.kind}>{status.label}</Pill>}
         {phone.codespace_name.startsWith("pending:")
           ? phone.state === "error" && <Link className={`${s.btn} ${s.btnTiny} ${s.btnGhost}`} href={`/app/phones/${encodeURIComponent(phone.id)}?tab=danger`}>Delete this phone</Link>
+          // A stop of a phone in setup writes android_state first, while the stage is still a start.
           : <PhoneMutation id={phone.id} state={phone.keeping ? "keeping" : phone.android_state === "stopping" ? "stopping" : phone.state} prominent={phone.state === "stopped"} />}
         </div>
       </section>
