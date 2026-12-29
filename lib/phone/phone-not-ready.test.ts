@@ -69,3 +69,12 @@ test("after a failed Android boot, the fix is stop, wait, start, wait, and the h
   assert.equal(body.hint, bootProgress({ id: "p-1", ...stored }, 0).hint);
   assert.equal(headers, undefined, "a wait alone does not help");
 });
+
+test("a create that GitHub did not confirm gets a new read, not a start that Emuly refuses", () => {
+  const stored = { state: "error", android_state: "idle", codespace_name: "pending:p-1", state_detail: "GitHub said gho_FAKE" };
+  const { body } = phoneNotReady("p-1", stored);
+  assert.deepEqual(body.fix, { method: "GET", path: "/v1/phones/p-1" });
+  assertRoute(body.fix as Fix);
+  assert.equal(body.hint, bootProgress({ id: "p-1", ...stored }, 0).hint);
+  assert.doesNotMatch(JSON.stringify(body), /gho_FAKE|\/start/);
+});
