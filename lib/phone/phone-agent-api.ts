@@ -25,9 +25,9 @@ import { bootProgress } from "./boot-progress.ts";
 import { browserUrl, openPhone, tellUser } from "./open-phone.ts";
 import { checkScreenFirst } from "../agent-help.ts";
 import { noteAdbArgs } from "../agent-hints.ts";
-import { androidBootFailed, bootAgain, phoneNotReady } from "./phone-not-ready.ts";
+import { phoneNotReady } from "./phone-not-ready.ts";
 import { writableSystemView } from "./phone-system-api.ts";
-import { NOT_HEADING_TO_READY, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
+import { androidBootFailed, NOT_HEADING_TO_READY, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
 type Identity = { id: number; login?: string; authKind?: "session" | "agent"; agentKeyId?: number };
 type PhoneView = Pick<Phone, "id" | "name" | "state" | "android_state" | "idle_timeout_min"> & Partial<Pick<Phone, "codespace_name" | "last_activity_at" | "android_started_at" | "android_error" | "last_started_at" | "keeping" | "state_detail" | "setup_failed" | "created_at" | "android_ready_at" | "boot_note">> & { device_preset?: string; play_store?: number; location?: string | null; writable_system?: number; writable_system_at?: string | null; image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null; disk_checked_at?: string | null };
@@ -108,8 +108,7 @@ export function waitResult(stored: PhoneFacts, target: string): { done: boolean;
     : target === "running" ? stored.state === "running"
     : stage === "ready";
   const failed = !done && (stored.state === "error" || stored.state === "deleted"
-    || (target === "ready" && stored.state === "running" && stored.android_state === "failed")
-    || (target === "ready" && NOT_HEADING_TO_READY.has(stage))
+    || (target === "ready" && (androidBootFailed(stored) || NOT_HEADING_TO_READY.has(stage)))
     || (target !== "stopped" && stored.state === "stopped"));
   return { done, failed };
 }
@@ -333,10 +332,7 @@ export function createPhoneAgentApi({ user, phones, phone, service, adb, uploadT
       if (operation === "stop") await (service.requestStop ?? service.stop)(identity.id, id);
       // A dashboard session is a person; an agent key is not (phones.home_repair).
       else await service.start(identity.id, id, identity.authKind === "session");
-      // This start boots Android only if GitHub had stopped the codespace, so read the phone again.
-      const after = operation === "start" && stored && androidBootFailed(stored) ? await phone(identity.id, id).catch(() => undefined) : undefined;
-      const stillFailed = after && androidBootFailed(after) ? { status: phoneStage(after), ...bootAgain(id, after) } : {};
-      return json({ ...tell, ...changeAccepted(id, operation), ...stillFailed, ...open }, 202);
+      return json({ ...tell, ...changeAccepted(id, operation), ...open }, 202);
     } catch (error) {
       return fail(identity, error, `The ${operation} request could not be confirmed. Check the phone before retrying.`);
     }

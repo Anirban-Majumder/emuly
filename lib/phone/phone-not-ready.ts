@@ -1,6 +1,6 @@
 /** The phone_not_ready reply that every phone route gives when the phone cannot do the step yet. */
 import { bootFailure } from "./boot-failure.ts";
-import { phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
+import { androidBootFailed, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
 /** The fix shape these replies use. Same as Fix in lib/agent-help.ts. */
 type Step = { method: "GET" | "POST"; path: string; then?: Step };
@@ -20,25 +20,25 @@ export function phoneNotReady(id: string, stored: PhoneFacts): Reply {
   if (stored.state === "deleted") {
     return { body: { ...base, message: "This phone was deleted. Create a new phone.", fix: { method: "POST", path: "/v1/phones" } } };
   }
-  const stage = phoneStage(stored);
-  // Setup failed while booting: Emuly retries setup by itself, so wait as for any start.
-  const key = stage === "failed" && stored.state === "booting" ? "emulator_booting" : stage;
-  const reply: Reply = androidBootFailed(stored) ? { body: bootAgain(id, stored) } : REPLIES[key](id, stored);
+  const failed = bootFailure(stored);
+  const reply = androidBootFailed(stored) ? bootAgain(id, failed?.hint)
+    // Emuly retries by itself, so wait as for any start.
+    : failed?.failure.retry === "automatic" ? starting(id, stored)
+    : REPLIES[phoneStage(stored)](id, stored);
   return { body: { ...base, ...reply.body }, ...(reply.headers ? { headers: reply.headers } : {}) };
 }
 
 /** Steps that end with the phone started and ready. */
 export const startThenWait = (id: string): Step => ({ method: "POST", path: `${phonePath(id)}/start`, then: waitReady(id) });
 
-/** Android failed to boot on a codespace that still runs. */
-export const androidBootFailed = (stored: PhoneFacts) => stored.state === "running" && phoneStage(stored) === "failed";
+/** Steps that end with a new codespace start, for a phone that runs now. */
+export const stopThenStart = (id: string): Step =>
+  ({ method: "POST", path: `${phonePath(id)}/stop`, then: { ...waitStopped(id), then: startThenWait(id) } });
 
-/** The advice for that phone: only a new codespace start boots Android again. The hint is boot.hint. */
-export const bootAgain = (id: string, stored: PhoneFacts) => ({
-  message: "Android did not start. A start does not boot it again while the codespace runs.",
-  hint: bootFailure(stored)?.hint,
-  fix: { method: "POST", path: `${phonePath(id)}/stop`, then: { ...waitStopped(id), then: startThenWait(id) } } satisfies Step,
-});
+/** After a failed Android boot, only a new codespace start boots Android again. The hint is boot.hint. */
+const bootAgain = (id: string, hint: string | undefined): Reply => ({ body: {
+  message: "Android did not start. A start does not boot it again while the codespace runs.", hint, fix: stopThenStart(id),
+} });
 
 /** A reply that only waits: Retry-After in the header and the body. */
 const waitReply = (body: Record<string, unknown>, seconds = 10): Reply =>

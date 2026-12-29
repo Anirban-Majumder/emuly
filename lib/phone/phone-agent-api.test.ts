@@ -721,23 +721,14 @@ test("waitResult: ready needs the ready stage; running and stopped read only the
   }
 });
 
-test("a start that leaves a failed Android boot as it was does not say that the phone starts", async () => {
+test("a ready wait after a failed Android boot ends at once, with the reason and the next step", async () => {
+  // A start changes nothing for this phone (phone-decisions.test.ts), so this reply must give the advice.
   const failed = { ...stored, state: "running", android_state: "failed", android_error: "Android boot failed. Retry boot." };
-  const start = async (after: typeof stored) => {
-    let row: typeof stored = failed;
-    const { api } = fixture({ phone: async () => row, service: { start: async (_u, id) => { row = after; return id; }, stop: async (_u, id) => id } });
-    const response = await api.start(post(`/v1/phones/${stored.id}/start`, undefined, { origin: "https://emuly.test" }), stored.id);
-    assert.equal(response.status, 202);
-    return response.json();
-  };
-  const same = await start(failed);
-  assert.equal(same.status, "failed");
-  assert.match(same.message, /does not boot it again/);
-  assert.equal(same.fix.path, `/v1/phones/${stored.id}/stop`);
-  // GitHub had stopped the codespace, so this start is a real one.
-  const real = await start({ ...stored, state: "booting", android_state: "idle" });
-  assert.equal(real.status, "starting");
-  assert.equal(real.fix, undefined);
+  const { api } = fixture({ phone: async () => failed, waitHoldS: 60, waitStepMs: 60_000 });
+  const reply = await (await api.read(get(`/v1/phones/${stored.id}?wait_for=ready&timeout_s=60`), stored.id)).json();
+  assert.deepEqual(reply.wait, { for: "ready", done: false, failed: true, timed_out: false });
+  assert.deepEqual(reply.boot.failure, { reason: "Android boot failed. Retry boot.", retry: "user_action" });
+  assert.match(reply.boot.hint, /^POST stop, wait_for=stopped, then POST start\./);
 });
 
 test("an adb input error names args or timeout_s", async () => {

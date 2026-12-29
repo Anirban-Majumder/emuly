@@ -177,7 +177,7 @@ export const SETUP_RETRY_MS = 10 * 60_000;
 /** The wait before the poller checks a setup that is still working. */
 export const SETUP_CHECK_MS = 20_000;
 /** A setup that still fails this long after the start gives up and stops the codespace, so it uses no more hours. */
-const SETUP_GIVE_UP_MS = 60 * 60_000;
+export const SETUP_GIVE_UP_MS = 60 * 60_000;
 /** A setup that still says "working" this long after the start is stuck (2026-12-02: 6 phones looped for hours). */
 const SETUP_WORKING_GIVE_UP_MS = 30 * 60_000;
 /**
