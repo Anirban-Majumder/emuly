@@ -1,43 +1,48 @@
 import type { PillKind } from "@/components/ui/pill";
+import { phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
-type StatusPhone = {
-  state: string;
-  state_detail?: string | null;
-  setup_failed?: number;
-  android_state?: string;
-  keeping?: number;
+type PhoneStatus = { kind: PillKind; label: string; title: string; description: string };
+
+/**
+ * The same current status appears on cards, lists, and the phone screen. phoneStage decides the stage,
+ * as it does for the API. This file holds only the words and the pill for each stage.
+ */
+export function phoneStatus(phone: PhoneFacts): PhoneStatus {
+  return STATUS[phoneStage(phone)](phone);
+}
+
+const STATUS: Record<PhoneStage, (phone: PhoneFacts) => PhoneStatus> = {
+  codespace_creating: () => ({ kind: "booting", label: "creating", title: "Creating the codespace",
+    description: "Waiting for GitHub to create this phone." }),
+  codespace_starting: () => ({ kind: "booting", label: "starting", title: "Starting the codespace",
+    description: "Waiting for GitHub to start this phone." }),
+  android_setup: phone => ({ kind: "booting", label: "setting up", title: "Setting up Android",
+    description: phone.state_detail ?? "Installing Android and starting the runner." }),
+  emulator_booting: () => ({ kind: "booting", label: "starting Android", title: "Starting Android",
+    description: "The codespace is running. Waiting for Android to finish starting." }),
+  ready: () => ({ kind: "running", label: "running", title: "Live screen", description: "Android is ready." }),
+  keeping: () => ({ kind: "booting", label: "keeping", title: "Keeping this phone",
+    description: "Renewing storage retention. The phone will stop again when this finishes." }),
+  // A stop has two parts: Android saves its state, then GitHub stops the codespace.
+  stopping: phone => phone.state === "running"
+    ? { kind: "stopping", label: "stopping", title: "Stopping Android",
+      description: "Saving Android. Then GitHub stops the codespace." }
+    : { kind: "stopping", label: "stopping", title: "Stopping the codespace",
+      description: "Waiting for GitHub to finish stopping this phone." },
+  stop_failed: () => ({ kind: "needsyou", label: "stop failed", title: "Stop not confirmed",
+    description: "The phone can still be running and using your hours. Choose Stop again." }),
+  stopped: () => ({ kind: "stopped", label: "stopped", title: "Phone stopped",
+    description: "Wake it to resume the same device." }),
+  failed: failedStatus,
 };
 
-/** The same current status appears on cards, lists, and the phone screen. */
-export function phoneStatus(phone: StatusPhone): { kind: PillKind; label: string; title: string; description: string } {
-  if (phone.keeping) return { kind: "booting", label: "keeping", title: "Keeping this phone",
-    description: "Renewing storage retention. The phone will stop again when this finishes." };
+/** The part that failed: the setup, Android, or the phone itself. */
+function failedStatus(phone: PhoneFacts): PhoneStatus {
   switch (phone.state) {
-    case "stopping": return { kind: "stopping", label: "stopping", title: "Stopping the codespace",
-      description: "Waiting for GitHub to finish stopping this phone." };
-    case "stopped": return { kind: "stopped", label: "stopped", title: "Phone stopped",
-      description: "Wake it to resume the same device." };
-    case "pending": return { kind: "booting", label: "creating", title: "Creating the codespace",
-      description: "Waiting for GitHub to create this phone." };
-    case "booting": {
-      if (phone.setup_failed) {
-        return { kind: "needsyou", label: "setup failed", title: "Setup failed",
-          description: phone.state_detail ?? "Phone setup failed. Setup will retry automatically." };
-      }
-      return phone.state_detail
-        ? { kind: "booting", label: "setting up", title: "Setting up Android", description: phone.state_detail }
-        : { kind: "booting", label: "starting", title: "Starting the codespace",
-          description: "Waiting for GitHub to start this phone." };
-    }
-    case "running": {
-      if (phone.android_state === "stopping") return { kind: "stopping", label: "stopping", title: "Stopping Android",
-        description: "Saving Android. Then GitHub stops the codespace." };
-      if (phone.android_state === "ready") return { kind: "running", label: "running", title: "Live screen", description: "Android is ready." };
-      if (phone.android_state === "failed") return { kind: "needsyou", label: "Android failed", title: "Android boot failed",
-        description: "The codespace is running, but Android failed to start." };
-      return { kind: "booting", label: "starting Android", title: "Starting Android",
-        description: "The codespace is running. Waiting for Android to finish starting." };
-    }
+    case "booting": return { kind: "needsyou", label: "setup failed", title: "Setup failed",
+      description: phone.state_detail ?? "Phone setup failed. Setup will retry automatically." };
+    case "running": return { kind: "needsyou", label: "Android failed", title: "Android boot failed",
+      description: "The codespace is running, but Android failed to start." };
     default: return { kind: "needsyou", label: "failed", title: "Phone unavailable",
       description: phone.state_detail ?? "The phone status is unavailable." };
   }

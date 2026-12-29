@@ -1,6 +1,44 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { bootProgress } from "./boot-progress.ts";
+import { waitResult } from "./phone-agent-api.ts";
+import { START_PENDING_DETAIL } from "./phone-lifecycle.ts";
+import { STOP_UNCONFIRMED, type PhoneFacts } from "./phone-stage.ts";
 import { phoneStatus } from "./phone-status.ts";
+
+test("the dashboard, the API and a ready wait agree on every stored row", () => {
+  // kind, title | boot.stage | wait_for=ready
+  const rows: [PhoneFacts, string, string, string, "done" | "failed" | "waits"][] = [
+    [{ state: "pending" }, "booting", "Creating the codespace", "codespace_creating", "waits"],
+    [{ state: "booting", state_detail: START_PENDING_DETAIL }, "booting", "Starting the codespace", "codespace_starting", "waits"],
+    [{ state: "booting", state_detail: null }, "booting", "Starting the codespace", "codespace_starting", "waits"],
+    [{ state: "booting", state_detail: "Installing Android" }, "booting", "Setting up Android", "android_setup", "waits"],
+    [{ state: "booting", state_detail: "Setup failed", setup_failed: 1 }, "needsyou", "Setup failed", "failed", "waits"],
+    [{ state: "running", android_state: "idle" }, "booting", "Starting Android", "emulator_booting", "waits"],
+    [{ state: "running", android_state: "booting" }, "booting", "Starting Android", "emulator_booting", "waits"],
+    [{ state: "running", android_state: "ready" }, "running", "Live screen", "ready", "done"],
+    [{ state: "running", android_state: "stopping" }, "stopping", "Stopping Android", "stopping", "failed"],
+    [{ state: "stopping", android_state: "idle" }, "stopping", "Stopping the codespace", "stopping", "failed"],
+    [{ state: "running", android_state: "failed", android_error: STOP_UNCONFIRMED }, "needsyou", "Stop not confirmed", "stop_failed", "failed"],
+    [{ state: "running", android_state: "failed", android_error: "Android boot failed." }, "needsyou", "Android boot failed", "failed", "failed"],
+    ...["stopped", "booting", "running", "stopping"].map((state): [PhoneFacts, string, string, string, "failed"] =>
+      [{ state, android_state: "idle", keeping: 1 }, "booting", "Keeping this phone", "keeping", "failed"]),
+    [{ state: "running", android_state: "ready", keeping: 1 }, "booting", "Keeping this phone", "keeping", "failed"],
+    [{ state: "stopped", android_state: "idle" }, "stopped", "Phone stopped", "stopped", "failed"],
+    [{ state: "error", state_detail: "GitHub reports Failed." }, "needsyou", "Phone unavailable", "failed", "failed"],
+  ];
+  const actual = rows.map(([stored]) => {
+    const { kind, title } = phoneStatus(stored), wait = waitResult(stored, "ready");
+    return [stored, kind, title, bootProgress({ id: "p1", ...stored }, 0).stage, wait.done ? "done" : wait.failed ? "failed" : "waits"];
+  });
+  assert.deepEqual(actual, rows);
+});
+
+test("an unconfirmed stop asks for Stop again and does not say that the boot failed", () => {
+  const status = phoneStatus({ state: "running", android_state: "failed", android_error: STOP_UNCONFIRMED });
+  assert.equal(status.label, "stop failed");
+  assert.match(status.description, /Stop again/);
+});
 
 test("setup failure categories depend on the explicit field regardless of display wording", () => {
   for (const detail of ["Phone setup failed. Try again.", "Could not reach the codespace.", "Installation needs another attempt.", null]) {

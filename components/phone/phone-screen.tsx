@@ -9,6 +9,7 @@ import { MAX_TEXT, textToSend } from "@/components/phone/phone-text-input";
 import { screenPoint, phoneKeys } from "@/lib/phone/phone-video";
 import { copyText, useToast } from "@/components/ui/ui-provider";
 import { Button } from "@/components/ui/button";
+import { slowStartNote } from "@/lib/phone/slow-start";
 import s from "@/components/phone/phone-screen.module.css";
 import { NetworkNotice } from "@/components/phone/network-notice";
 import type { StreamQuality } from "@/lib/shared/display-settings";
@@ -606,22 +607,33 @@ export function formatElapsed(seconds: number) {
   return `${Math.floor(s / 86400)} d ${Math.floor(s / 3600) % 24} h`;
 }
 
-/** Live count-up for the stage in progress, so a watcher can see the phone is still working. */
-export function AndroidElapsed({ started, total }: { started: string | null; total?: string | null }) {
+/**
+ * Live count-up, so a watcher can see the phone is still working. `started` is the current stage and
+ * `total` the whole start; either can be unknown. `attempt` is the time that decides if the start is slow.
+ */
+export function AndroidElapsed({ started, total, attempt }: { started: string | null; total: string | null; attempt?: string | null }) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const startedAt = Date.parse(started ?? "");
-  if (now === null || !Number.isFinite(startedAt)) return <p>Waiting for the screen to become ready.</p>;
+  const stageAt = Date.parse(started ?? "");
   const totalAt = Date.parse(total ?? "");
-  const showTotal = Number.isFinite(totalAt) && startedAt - totalAt >= 1000;
-  return <p className={s.elapsed} role="timer" aria-live="off">
-    <span>{formatElapsed((now - startedAt) / 1000)}</span>
-    {showTotal && <span className={s.elapsedTotal}>{formatElapsed((now - totalAt) / 1000)} total</span>}
-  </p>;
+  // The main number is the stage. When the stage start is unknown, the total takes its place.
+  const known = Number.isFinite(stageAt);
+  if (!known && !Number.isFinite(totalAt)) return null;
+  // The server does not know the browser's clock. Keep the line, so the page does not move.
+  if (now === null) return <p className={s.elapsed} aria-hidden>&nbsp;</p>;
+  const elapsed = (since: number) => formatElapsed((now - since) / 1000);
+  const note = slowStartNote((now - Date.parse(attempt ?? "")) / 1000);
+  return <>
+    <p className={s.elapsed} role="timer" aria-live="off">
+      <span>{known ? elapsed(stageAt) : `${elapsed(totalAt)} total`}</span>
+      {known && stageAt - totalAt >= 1000 && <span className={s.elapsedTotal}>{elapsed(totalAt)} total</span>}
+    </p>
+    {note && <p>{note}</p>}
+  </>;
 }
 const BADGE_VISITS = 50;
 const SPOT_MS = 6000;
