@@ -439,6 +439,31 @@ test("a setup retry is stored as a new attempt of the same start, so the old slo
   ]);
 });
 
+test("only an attempt after a failure in this start is a setup retry", async t => {
+  const f = fixture(t);
+  f.add("Available", { state: "booting", created_at: at(-MINUTE), last_started_at: at(0) });
+  const started = "Phone setup started", failed = "Phone setup failed.";
+  type Case = [name: string, events: [minute: number, message: string][], columns: Record<string, string | null>, retry: number | null];
+  const cases: Case[] = [
+    ["the first setup", [[1, started]], {}, null],
+    ["the newest retry", [[1, started], [2, failed], [12, started], [13, failed], [23, started]], {}, 23],
+    ["the start time moved after the first attempt began", [[1, started], [3, failed], [13, started]], { last_started_at: at(2 * MINUTE) }, 13],
+    ["a recovered create has no start time", [[1, started], [2, failed], [12, started]], { last_started_at: null }, 12],
+    ["GitHub restarted a good setup", [[1, started], [15, started]], {}, null],
+    ["the failure is from the start before", [[1, started], [2, failed], [21, started]], { last_started_at: at(20 * MINUTE) }, null],
+    ["Android was ready in this start", [[1, started], [2, failed], [12, started]], { android_ready_at: at(14 * MINUTE) }, null],
+  ];
+  for (const [name, events, columns, retry] of cases) {
+    f.sqlite.exec("DELETE FROM events");
+    for (const [minute, message] of events) {
+      f.sqlite.prepare("INSERT INTO events (user_id, phone_id, ts, kind, message) VALUES (1, ?, ?, 'step', ?)").run(PHONE, at(minute * MINUTE), message);
+    }
+    const row = { last_started_at: at(0), android_ready_at: null, ...columns };
+    f.sqlite.prepare("UPDATE phones SET last_started_at = ?, android_ready_at = ?").run(row.last_started_at, row.android_ready_at);
+    assert.equal((await listPhones(1, f.database))[0].setup_retried_at, retry === null ? null : at(retry * MINUTE), name);
+  }
+});
+
 test("a setup that still works is checked again after 20 seconds, not before", async t => {
   let runs = 0;
   const f = fixture(t, { setup: async () => { runs++; return "working"; } });

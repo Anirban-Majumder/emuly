@@ -108,9 +108,10 @@ export function decideStop(phone: Pick<LifecyclePhone, "state" | "last_started_a
   return ["Shutdown", "ShuttingDown"].includes(codespaceState) ? "already" : "request";
 }
 /** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
-/** The activity message of each setup attempt. phones.ts finds the start of a retry with it. */
-export const SETUP_STARTED_EVENT = "Phone setup started";
 export const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
+/** The activity messages of a setup attempt. phones.ts finds the start of a retry with them. */
+export const SETUP_STARTED_EVENT = "Phone setup started";
+export const SETUP_FAILED_EVENT = "Phone setup failed.";
 /** The state_detail of a setup that failed until the give-up time. Only a new start continues. */
 export const SETUP_GAVE_UP_DETAIL = "Phone setup failed for 1 hour. Emuly stopped the codespace. Start the phone to try again.";
 /** The state_detail of a setup that never finished. Only a new start continues. */

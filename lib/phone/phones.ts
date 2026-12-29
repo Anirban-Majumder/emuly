@@ -3,7 +3,7 @@ import type { DatabaseQueries } from "../data/async-database.ts";
 import "server-only";
 import { phoneName } from "../shared/phone-name.ts";
 import { devicePreset, isWide } from "../shared/device-presets.ts";
-import { SETUP_STARTED_EVENT } from "./phone-lifecycle.ts";
+import { SETUP_FAILED_EVENT, SETUP_STARTED_EVENT } from "./phone-lifecycle.ts";
 import { phoneStatus } from "./phone-status.ts";
 import { eventRow, type StoredEvent } from "./event-row.ts";
 
@@ -57,14 +57,21 @@ export type Phone = {
   writable_system_at?: string | null;
 };
 
+/**
+ * The newest setup attempt after a failed one in this start. A second attempt alone is no proof: GitHub can restart
+ * a good setup. It runs only while the phone starts and Android was not ready in this start, so it reads few events.
+ */
+const setupRetriedAt = `CASE WHEN (state = 'booting' OR (state = 'running' AND android_state = 'booting'))
+    AND coalesce(android_ready_at, '') < coalesce(last_started_at, created_at) THEN
+    (SELECT CASE WHEN max(message = '${SETUP_FAILED_EVENT}') THEN max(CASE WHEN message = '${SETUP_STARTED_EVENT}' THEN ts END) END
+      FROM events WHERE phone_id = phones.id AND ts >= coalesce(phones.last_started_at, phones.created_at)) END`;
+
 const columns = `id, codespace_name, machine, state, state_detail, created_at, retention_at, idle_timeout_min,
   last_started_at, last_stopped_at, cores, retention_min, android_state, android_started_at, android_error, android_ready_at, boot_note, device_preset, play_store, last_activity_at, location, runner_version, writable_system, writable_system_at,
   image_version, disk_free_mb, disk_total_mb, disk_checked_at,
   EXISTS(SELECT 1 FROM phone_keeps WHERE phone_id = phones.id) AS keeping,
   EXISTS(SELECT 1 FROM phone_setup_attempts WHERE phone_id = phones.id AND failed = 1) AS setup_failed,
-  CASE WHEN state = 'booting' OR (state = 'running' AND android_state = 'booting') THEN
-    (SELECT CASE WHEN count(*) > 1 THEN max(ts) END FROM events
-      WHERE phone_id = phones.id AND ts >= phones.last_started_at AND message = '${SETUP_STARTED_EVENT}') END AS setup_retried_at`;
+  ${setupRetriedAt} AS setup_retried_at`;
 
 export async function listPhones(userId: number, database: DatabaseQueries = asyncDb()): Promise<Phone[]> {
   const rows = (await database.execute({ sql: `SELECT ${columns} FROM phones WHERE user_id = ? AND state != 'deleted'
