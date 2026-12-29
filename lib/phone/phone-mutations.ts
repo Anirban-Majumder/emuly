@@ -272,7 +272,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         const current = (await queries.execute({ sql: `SELECT p.machine, p.last_started_at, p.android_state FROM phone_setup_attempts a JOIN phones p ON p.id = a.phone_id
           WHERE a.phone_id = ? AND a.attempt_id = ? AND p.state = 'booting' AND p.user_id = ? AND p.codespace_name = ?`, args: [id, attemptId, userId, codespaceName] })).rows[0];
         if (!current) return false;
-        // A stop runs. Its state stays, and nothing boots Android. If the stop fails, the next sync checks the setup again.
+        // A stop runs, and its state stays. If the stop fails, the next sync checks the setup again.
         if (current.android_state === "stopping" && await busy.held(id, queries)) return false;
         if (status !== "ready") {
           const { retryAt, giveUp } = decideSetupRetry({ status, startedAt: current.last_started_at as string | null, now: clock() });

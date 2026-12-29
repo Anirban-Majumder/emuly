@@ -439,11 +439,12 @@ test("a setup retry is stored as a new attempt of the same start, so the old slo
   ]);
 });
 
-for (const result of ["ready", "failed"] as const) test(`a setup that ends as ${result} during a stop does not hide the stop`, async t => {
+// The failed setup is at its 1 hour limit, so without the stop it gives up and the phone is in error.
+for (const [result, startedAt] of [["ready", 0], ["failed", -60 * MINUTE]] as const) test(`a setup that ends as ${result} during a stop does not hide the stop`, async t => {
   const setup = Promise.withResolvers<SetupResult>(), stop = Promise.withResolvers<Response>();
   const paths: string[] = [];
   const f = fixture(t, { setup: () => setup.promise, runner: (_user, _id, path) => { paths.push(path); return stop.promise; } });
-  f.add("Available", { state: "booting", last_started_at: at(0) });
+  f.add("Available", { state: "booting", last_started_at: at(startedAt) });
   await f.service.sync(1);
   await until(() => f.events().includes("Phone setup started"), "the setup to start");
   const stopped = f.service.stop(1, PHONE);
