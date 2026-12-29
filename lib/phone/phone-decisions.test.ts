@@ -439,6 +439,50 @@ test("a setup retry is stored as a new attempt of the same start, so the old slo
   ]);
 });
 
+for (const result of ["ready", "failed"] as const) test(`a setup that ends as ${result} during a stop does not hide the stop`, async t => {
+  const setup = Promise.withResolvers<SetupResult>(), stop = Promise.withResolvers<Response>();
+  const paths: string[] = [];
+  const f = fixture(t, { setup: () => setup.promise, runner: (_user, _id, path) => { paths.push(path); return stop.promise; } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await until(() => f.events().includes("Phone setup started"), "the setup to start");
+  const stopped = f.service.stop(1, PHONE);
+  await until(() => paths.includes("/stop"), "the runner to get the stop");
+  assert.equal(phoneStage(f.phone() as unknown as PhoneFacts), "stopping");
+
+  setup.resolve(setupResult(result));
+  await f.settled();
+  assert.equal(phoneStage(f.phone() as unknown as PhoneFacts), "stopping");
+  assert.deepEqual(paths, ["/stop"], "nothing boots Android during the stop");
+
+  stop.resolve(Response.json({ stopped: true }));
+  await stopped;
+  assert.equal(f.phone().state, "stopping");
+  assert.equal(f.count("stop"), 1);
+});
+
+test("after a stop that failed during setup, the next sync checks the setup again and the phone runs", async t => {
+  const first = Promise.withResolvers<SetupResult>(), stop = Promise.withResolvers<Response>();
+  let runs = 0;
+  const f = fixture(t, { setup: async () => ++runs === 1 ? first.promise : setupResult("ready"),
+    runner: (_user, _id, path) => path === "/stop" ? stop.promise : Promise.resolve(Response.json({ booted: true })) });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await until(() => runs === 1, "the first setup check");
+  const stopped = assert.rejects(f.service.stop(1, PHONE));
+  await until(() => f.phone().android_state === "stopping", "the stop to begin");
+  first.resolve(setupResult("ready"));
+  await f.settled();
+  f.answers.stop = refusal(500, "GitHub is down");
+  stop.resolve(Response.json({ stopped: true }));
+  await stopped;
+  f.advance(20 * SECOND);
+  await f.service.sync(1);
+  await f.settled();
+  assert.equal(runs, 2);
+  assert.equal(f.phone().state, "running");
+});
+
 test("only an attempt after a failure in this start is a setup retry", async t => {
   const f = fixture(t);
   f.add("Available", { state: "booting", created_at: at(-MINUTE), last_started_at: at(0) });

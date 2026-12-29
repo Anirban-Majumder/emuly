@@ -269,9 +269,11 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       }
       // Recheck the attempt and phone inside the transaction after the remote call.
       const committed = await transaction(database, async queries => {
-        const current = (await queries.execute({ sql: `SELECT p.machine, p.last_started_at FROM phone_setup_attempts a JOIN phones p ON p.id = a.phone_id
+        const current = (await queries.execute({ sql: `SELECT p.machine, p.last_started_at, p.android_state FROM phone_setup_attempts a JOIN phones p ON p.id = a.phone_id
           WHERE a.phone_id = ? AND a.attempt_id = ? AND p.state = 'booting' AND p.user_id = ? AND p.codespace_name = ?`, args: [id, attemptId, userId, codespaceName] })).rows[0];
         if (!current) return false;
+        // A stop runs. Its state stays, and nothing boots Android. If the stop fails, the next sync checks the setup again.
+        if (current.android_state === "stopping" && await busy.held(id, queries)) return false;
         if (status !== "ready") {
           const { retryAt, giveUp } = decideSetupRetry({ status, startedAt: current.last_started_at as string | null, now: clock() });
           await queries.execute({ sql: "UPDATE phone_setup_attempts SET retry_at = ?, failed = ? WHERE phone_id = ? AND attempt_id = ?", args: [retryAt, status === "failed" ? 1 : 0, id, attemptId] });
