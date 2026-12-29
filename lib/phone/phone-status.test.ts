@@ -19,6 +19,7 @@ test("the dashboard, the API and a ready wait agree on every stored row", () => 
     [{ state: "running", android_state: "ready" }, "running", "Live screen", "ready", "done"],
     [{ state: "running", android_state: "stopping" }, "stopping", "Stopping Android", "stopping", "failed"],
     [{ state: "stopping", android_state: "idle" }, "stopping", "Stopping the codespace", "stopping", "failed"],
+    [{ state: "booting", android_state: "stopping", state_detail: "Installing" }, "stopping", "Stopping the codespace", "stopping", "failed"],
     [{ state: "running", android_state: "failed", android_error: STOP_UNCONFIRMED }, "needsyou", "Stop not confirmed", "stop_failed", "failed"],
     [{ state: "running", android_state: "failed", android_error: "Android boot failed." }, "needsyou", "Android boot failed", "failed", "failed"],
     ...["stopped", "booting", "running", "stopping"].map((state): [PhoneFacts, string, string, string, "failed"] =>

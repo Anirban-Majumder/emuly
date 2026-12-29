@@ -37,14 +37,20 @@ export function phoneStage(phone: PhoneFacts): PhoneStage {
   if (phone.keeping) return "keeping";
   switch (phone.state) {
     case "pending": return "codespace_creating";
-    // A start writes START_PENDING_DETAIL before GitHub starts the codespace. Only a later detail means setup runs.
-    case "booting": return phone.setup_failed ? "failed"
-      : phone.state_detail && phone.state_detail !== START_PENDING_DETAIL ? "android_setup" : "codespace_starting";
+    case "booting": return startingStage(phone);
     case "running": return runningStage(phone);
     case "stopping": return "stopping";
     case "stopped": return "stopped";
     default: return "failed";
   }
+}
+
+/** A codespace that starts. A stop writes android_state first: the codespace must start before GitHub can stop it. */
+function startingStage(phone: PhoneFacts): PhoneStage {
+  if (phone.android_state === "stopping") return "stopping";
+  if (phone.setup_failed) return "failed";
+  // A start writes START_PENDING_DETAIL before GitHub starts the codespace. Only a later detail means setup runs.
+  return phone.state_detail && phone.state_detail !== START_PENDING_DETAIL ? "android_setup" : "codespace_starting";
 }
 
 /** A running codespace: the emulator decides. A stop saves Android before GitHub stops the codespace. */

@@ -149,8 +149,7 @@ async function StoredPhone({ phone, user, search }: {
         {screenReady && <Pill kind={status.kind}>{status.label}</Pill>}
         {noCodespace
           ? phone.state === "error" && <Link className={`${s.btn} ${s.btnTiny} ${s.btnGhost}`} href={`/app/phones/${encodeURIComponent(phone.id)}?tab=danger`}>Delete this phone</Link>
-          // A stop of a phone in setup writes android_state first, while the stage is still a start.
-          : <PhoneMutation id={phone.id} state={phone.keeping ? "keeping" : phone.android_state === "stopping" ? "stopping" : phone.state} prominent={phone.state === "stopped"} />}
+          : <PhoneMutation id={phone.id} state={stage === "keeping" || stage === "stopping" ? stage : phone.state} prominent={phone.state === "stopped"} />}
         </div>
       </section>
       <div>
