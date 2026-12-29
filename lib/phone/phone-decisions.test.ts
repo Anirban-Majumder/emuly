@@ -370,6 +370,51 @@ for (const { name, before, begin } of [
   assert.ok(runs > 0, "the new setup does not wait for the old 10 minutes");
 });
 
+test("a setup that still runs keeps its result when GitHub reports an unknown state for a moment", async t => {
+  const result = Promise.withResolvers<"ready">();
+  let runs = 0;
+  const f = fixture(t, { setup: async () => { runs++; return result.promise; } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await until(() => runs, "the setup to begin");
+  for (const [github, state] of [["Updating", "error"], ["Available", "booting"]] as const) {
+    f.codespaces.get(CODESPACE)!.state = github;
+    await f.service.sync(1);
+    assert.equal(f.phone().state, state);
+  }
+  result.resolve("ready");
+  await f.settled();
+  assert.equal(f.phone().state, "running");
+  assert.equal(runs, 1);
+});
+
+for (const reply of ["Starting", "Available", "refused"]) test(`a start of a phone that waits for its setup retry while GitHub reports Unavailable: ${reply}`, async t => {
+  let runs = 0, result: "failed" | "working" = "failed";
+  const f = fixture(t, { setup: async () => { runs++; return setupResult(result); } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await f.settled();
+  f.advance(MINUTE);
+  runs = 0;
+  result = "working";
+  f.codespaces.get(CODESPACE)!.state = "Unavailable";
+  f.answers.start = reply === "refused" ? refusal(402, "Payment required") : startsAs(reply);
+  const failedRows = () => f.sqlite.prepare("SELECT count(*) AS n FROM phone_setup_attempts WHERE failed = 1").get()?.n;
+  if (reply === "refused") {
+    await assert.rejects(f.service.start(1, PHONE), /Payment required/);
+    assert.equal(failedRows(), 1, "the automatic retry goes on");
+    return;
+  }
+  await f.service.start(1, PHONE);
+  assert.equal(failedRows(), 0);
+  assert.doesNotMatch(String(f.phone().state_detail), /failed/, "boot.step shows this text");
+  f.codespaces.get(CODESPACE)!.state = "Available";
+  await f.service.sync(1);
+  await f.settled();
+  assert.equal(f.phone().state_detail, INSTALLING);
+  assert.ok(runs > 0, "the new setup does not wait for the old 10 minutes");
+});
+
 test("a new start does not show the old error text while an older setup check still runs", async t => {
   const f = fixture(t, { setup: async () => "working" });
   f.add("Available", { state: "error", state_detail: "GitHub reports Failed. Check the codespace on GitHub.", last_started_at: at(0) });
