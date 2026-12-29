@@ -705,6 +705,22 @@ test("waitResult: a ready wait fails while the phone stops or a keep runs; a sto
   assert.deepEqual(waitResult({ state: "stopped", android_state: "idle" }, "stopped"), { done: true, failed: false });
 });
 
+test("waitResult: ready needs the ready stage; running and stopped read only the codespace state", () => {
+  const go = { done: false, failed: false }, done = { done: true, failed: false }, failed = { done: false, failed: true };
+  const rows: [Parameters<typeof waitResult>[0], Record<"ready" | "running" | "stopped", { done: boolean; failed: boolean }>][] = [
+    [{ state: "running", android_state: "ready" }, { ready: done, running: done, stopped: go }],
+    [{ state: "running", android_state: "booting" }, { ready: go, running: done, stopped: go }],
+    // A keep runs the codespace without Android, so a stale "ready" must not end a ready wait.
+    [{ state: "running", android_state: "ready", keeping: 1 }, { ready: failed, running: done, stopped: go }],
+    [{ state: "running", android_state: "idle", keeping: 1 }, { ready: failed, running: done, stopped: go }],
+    [{ state: "booting", android_state: "idle", keeping: 1 }, { ready: failed, running: go, stopped: go }],
+    [{ state: "stopped", android_state: "idle" }, { ready: failed, running: failed, stopped: done }],
+  ];
+  for (const [stored, expected] of rows) for (const target of ["ready", "running", "stopped"] as const) {
+    assert.deepEqual(waitResult(stored, target), expected[target], `${target} ${JSON.stringify(stored)}`);
+  }
+});
+
 test("an adb input error names args or timeout_s", async () => {
   const { api } = fixture({ user: async () => ({ id: 7, authKind: "agent", agentKeyId: 42 }) });
   for (const [body, field] of [[{ args: "shell ls" }, "args"], [{ args: ["shell", "ls"], timeout_s: "soon" }, "timeout_s"]] as const) {

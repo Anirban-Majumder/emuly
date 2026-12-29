@@ -103,12 +103,13 @@ export const WAIT_HOLD_S = 25;
 export const WAIT_RETRY_S = 5;
 
 export function waitResult(stored: PhoneFacts, target: string): { done: boolean; failed: boolean } {
-  const done = target === "stopped" ? stored.state === "stopped" && phoneStage(stored) !== "keeping"
+  const stage = phoneStage(stored);
+  const done = target === "stopped" ? stored.state === "stopped" && stage !== "keeping"
     : target === "running" ? stored.state === "running"
-    : stored.state === "running" && stored.android_state === "ready";
+    : stage === "ready";
   const failed = !done && (stored.state === "error" || stored.state === "deleted"
     || (target === "ready" && stored.state === "running" && stored.android_state === "failed")
-    || (target === "ready" && NOT_HEADING_TO_READY.has(phoneStage(stored)))
+    || (target === "ready" && NOT_HEADING_TO_READY.has(stage))
     || (target !== "stopped" && stored.state === "stopped"));
   return { done, failed };
 }
