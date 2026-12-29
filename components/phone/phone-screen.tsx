@@ -609,9 +609,9 @@ export function formatElapsed(seconds: number) {
 
 /**
  * Live count-up, so a watcher can see the phone is still working. `started` is the current stage and
- * `total` the whole start; either can be unknown. The total decides if the start is slow.
+ * `total` the whole start; either can be unknown. `attempt` decides if the start is slow (see bootClock).
  */
-export function AndroidElapsed({ started, total }: { started: string | null; total?: string | null }) {
+export function AndroidElapsed({ started, total, attempt }: { started: string | null; total?: string | null; attempt?: string | null }) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     setNow(Date.now());
@@ -626,7 +626,7 @@ export function AndroidElapsed({ started, total }: { started: string | null; tot
   // The server does not know the browser's clock. Keep the line, so the page does not move.
   if (now === null) return <p className={s.elapsed} aria-hidden>&nbsp;</p>;
   const elapsed = (since: number) => formatElapsed((now - since) / 1000);
-  const note = slowStartNote((now - totalAt) / 1000);
+  const note = slowStartNote((now - Date.parse(attempt ?? "")) / 1000);
   return <>
     <p className={s.elapsed} role="timer" aria-live="off">
       <span>{known ? elapsed(stageAt) : `${elapsed(totalAt)} total`}</span>

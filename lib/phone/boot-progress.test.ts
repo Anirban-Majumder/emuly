@@ -59,6 +59,11 @@ test("total time and stage time are separate, and an unknown time is null", () =
     ["cold start: GitHub starts it", { ...setup, created_at: ago(30), last_started_at: ago(25) }, 25, 25, null],
     ["cold start: setup has no stored start", { ...setup, state_detail: "Installing", last_started_at: ago(90) }, 90, null, null],
     ["cold start: slow setup", { ...setup, state_detail: "Installing", last_started_at: ago(7 * MIN) }, 7 * MIN, null, /after 7 min\. This is normal/],
+    // A retry 21 min after the start is a new attempt: the total goes on, and the old advice goes away.
+    ["setup retry", { ...setup, state_detail: "Installing", last_started_at: ago(21 * MIN), setup_retried_at: ago(2) }, 21 * MIN, 2, null],
+    ["Android boots after a setup retry", boot(22 * MIN, 5, { setup_retried_at: ago(40) }), 22 * MIN, 5, null],
+    ["a slow setup retry", { ...setup, state_detail: "Installing", last_started_at: ago(27 * MIN), setup_retried_at: ago(6 * MIN) }, 27 * MIN, 6 * MIN, /after 6 min\. This is normal/],
+    ["a stuck setup retry", { ...setup, state_detail: "Installing", last_started_at: ago(37 * MIN), setup_retried_at: ago(16 * MIN) }, 37 * MIN, 16 * MIN, /after 16 min\. This is longer/],
     ["warm start: Android boots", boot(40, 15), 40, 15, null],
     // /boot ends after 240 s, and each sync that joins the boot writes a new android_started_at.
     ["a joined boot after 8 min", boot(8 * MIN, 2), 8 * MIN, 2, /after 8 min\. This is normal/],
@@ -114,7 +119,7 @@ test("a phone that is not starting has no clock, so the page shows no time that 
   const times = { last_started_at: ago(600), android_started_at: ago(500) };
   for (const fields of [{ state: "stopping", android_state: "idle" }, { android_state: "stopping" }, { state: "booting", keeping: 1 },
     { keeping: 1 }, { state: "booting", setup_failed: 1 }, { android_state: "failed" }, { android_state: "ready" }, { state: "stopped" }]) {
-    assert.deepEqual(bootClock(phone({ ...times, ...fields }), NOW), { total: null, stage: null }, JSON.stringify(fields));
+    assert.deepEqual(bootClock(phone({ ...times, ...fields }), NOW), { total: null, attempt: null, stage: null }, JSON.stringify(fields));
   }
 });
 

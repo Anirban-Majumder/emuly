@@ -13,6 +13,12 @@ import { applyLinksEvent } from "./links-events.ts";
 /** A plan step that scans one of these tables (or its alias in the reads) is a fault. They grow without a bound. */
 const LARGE = /^SCAN (events|phone_app_installs|e|i)\b/;
 
+/**
+ * The plans that read only new rows of one phone. The older events_user index is still a SEARCH, but it
+ * reads every event row of the user. events_phone_ts is good only with a time bound (the setup retry in phones.ts).
+ */
+export const BOUNDED_EVENTS = /events_user_phone_id|events_phone_ts \(phone_id=\? AND ts>\?\)/;
+
 export type PlanTarget = { sessionId: string; userId: number; phoneId: string; codespace: string };
 
 /** Returns one message for each bad plan. Empty: every read uses an index. Writes test rows for the target phone. */
@@ -29,8 +35,7 @@ export async function hotReadPlanFaults(database: Client, target: PlanTarget): P
       args: typeof statement === "string" ? [] : statement.args ?? [] })).rows.map(row => String(row.detail));
     const where = `${sqlOf(statement).replace(/\s+/g, " ").trim()} => ${plan.join(" / ")}`;
     if (plan.some(step => LARGE.test(step))) faults.push(`scan: ${where}`);
-    // The older events_user index is still a SEARCH, but it reads every event row of the user.
-    if (/(FROM|JOIN) events\b/.test(sqlOf(statement)) && !plan.some(step => step.includes("events_user_phone_id"))) {
+    if (/(FROM|JOIN) events\b/.test(sqlOf(statement)) && !plan.some(step => BOUNDED_EVENTS.test(step))) {
       faults.push(`not events_user_phone_id: ${where}`);
     }
   }

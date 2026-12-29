@@ -1,9 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { bootFailure } from "./boot-failure.ts";
+import { bootProgress } from "./boot-progress.ts";
 import { leaseHeld } from "../data/coordination.ts";
 import { at, CODESPACE, PHONE, phoneServiceFixture, until } from "./phone-service-fixture.ts";
 import type { SetupResult } from "./phone-setup.ts";
+import { listPhones } from "./phones.ts";
 import { phoneStage, type PhoneFacts } from "./phone-stage.ts";
 
 /*
@@ -413,6 +415,28 @@ test("a failed setup runs again after 10 minutes, not before, and a success then
   assert.equal(f.phone().state_detail, null);
   assert.deepEqual(f.events().filter(message => message.startsWith("Phone ")),
     ["Phone setup started", "Phone setup failed.", "Phone setup started", "Phone runner ready"]);
+});
+
+test("a setup retry is stored as a new attempt of the same start, so the old slow advice does not show", async t => {
+  const seen: ReturnType<typeof bootProgress>[] = [];
+  const read = async () => bootProgress((await listPhones(1, f.database))[0], f.now());
+  const f = fixture(t, { setup: async () => {
+    seen.push(await read());
+    return setupResult(seen.length === 1 ? "failed" : "ready");
+  } });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  f.advance(MINUTE);
+  await f.service.sync(1);
+  await f.settled();
+  f.advance(16 * MINUTE);
+  await f.service.sync(1);
+  await f.settled();
+  seen.push(await read());
+  assert.deepEqual(seen.map(({ stage, elapsed_s, stage_elapsed_s, note, hint }) => [stage, elapsed_s, stage_elapsed_s, note, hint]), [
+    ["android_setup", 60, null, undefined, undefined],
+    ["android_setup", 17 * 60, 0, undefined, undefined],
+    ["emulator_booting", 17 * 60, 0, undefined, undefined],
+  ]);
 });
 
 test("a setup that still works is checked again after 20 seconds, not before", async t => {

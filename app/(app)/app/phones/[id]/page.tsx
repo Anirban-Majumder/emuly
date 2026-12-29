@@ -137,7 +137,7 @@ async function StoredPhone({ phone, user, search }: {
         {!screenReady && <div className={s.sleepPhone} data-kind={status.kind} data-step={stage} aria-hidden><i />{status.kind === "stopped" && <><span>z</span><span>z</span></>}</div>}
                 {!screenReady && <h2>{status.title}</h2>}
         {inProgress && (starting
-          ? <AndroidElapsed key={clock.stage ?? clock.total ?? "none"} started={clock.stage} total={clock.total} />
+          ? <AndroidElapsed key={clock.stage ?? clock.total ?? "none"} started={clock.stage} total={clock.total} attempt={clock.attempt} />
           // A stop, a keep and a failed setup have no stored start time. The newest event is the best one.
           : history.then(events => <AndroidElapsed key={events?.[0]?.at ?? "none"} started={events?.[0]?.at ?? null} />))}
         {!screenReady && <p>{phone.state === "error" ? shortMessage(status.description) : status.description}</p>}

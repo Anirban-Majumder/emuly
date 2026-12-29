@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient } from "../data/async-database.ts";
 import { migrateHosted } from "../data/hosted-migrations.ts";
-import { hotReadPlanFaults } from "./hot-read-plans.ts";
+import { BOUNDED_EVENTS, hotReadPlanFaults } from "./hot-read-plans.ts";
 
 async function migrated(t: { after(callback: () => void): void }) {
   const database = createClient({ url: "file::memory:" });
@@ -21,6 +21,15 @@ const target = { sessionId: "plan-session", userId: 1, phoneId: "phone-plan", co
 
 test("every stream read and push read uses an index on the large tables", async t => {
   assert.deepEqual(await hotReadPlanFaults(await migrated(t), target), []);
+});
+
+test("a read by phone and time is allowed only with a time bound", async t => {
+  const database = await migrated(t);
+  const allowed = async (where: string) => (await database.execute(
+    `EXPLAIN QUERY PLAN SELECT max(ts) FROM events INDEXED BY events_phone_ts WHERE phone_id = 'phone-plan' ${where}`))
+    .rows.some(row => BOUNDED_EVENTS.test(String(row.detail)));
+  assert.equal(await allowed("AND ts >= '2026-11-29'"), true);
+  assert.equal(await allowed("AND message = 'adb shell'"), false);
 });
 
 test("a dropped events index is a fault", async t => {

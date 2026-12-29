@@ -43,7 +43,7 @@ and `keeping` (Emuly renews the phone's storage, then stops it by itself: wait f
 also start again while `elapsed_s` goes on: Emuly connects again to a slow boot, or someone retries a failed boot
 soon after the start.
 `ready_at` is the time Android became ready. After 5 min, `note` and `hint` say if the wait is
-normal and what to do next. Follow `hint`.
+normal and what to do next. When Emuly tries a failed setup again, those 5 min count from the new try. Follow `hint`.
 
 `failure: {reason, retry}` is there only for `failed` and `stop_failed`:
 
