@@ -48,6 +48,12 @@ function failedStatus(phone: PhoneFacts): PhoneStatus {
   }
 }
 
+/** What the Wake or Stop button of a phone gets. A stop or a keep turns it off, also while the stored state still says booting or running. */
+export function controlState(phone: PhoneFacts): string {
+  const stage = phoneStage(phone);
+  return stage === "keeping" || stage === "stopping" ? stage : phone.state;
+}
+
 /** Clarify historical messages without rewriting the stored activity log. */
 export function phoneEventMessage(message: string): string {
   if (message === "Phone ready") return "Phone runner ready";

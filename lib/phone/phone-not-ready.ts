@@ -1,5 +1,5 @@
 /** The phone_not_ready reply that every phone route gives when the phone cannot do the step yet. */
-import { bootFailure } from "./boot-failure.ts";
+import { bootFailure, createUnconfirmed, type FailedPhone } from "./boot-failure.ts";
 import { androidBootFailed, phoneStage, type PhoneFacts, type PhoneStage } from "./phone-stage.ts";
 
 /** The fix shape these replies use. Same as Fix in lib/agent-help.ts. */
@@ -15,13 +15,16 @@ type Reply = { body: Record<string, unknown>; headers?: Record<string, string> }
  * The phone_not_ready reply. The stage (phone-stage.ts) picks the next step: a start needs only a
  * wait, a stop or a keep must finish before a start, and a start sent at the wrong time is wasted.
  */
-export function phoneNotReady(id: string, stored: PhoneFacts): Reply {
+export function phoneNotReady(id: string, stored: FailedPhone): Reply {
   const base = { error: "phone_not_ready", state: stored.state, android_state: stored.android_state ?? "unknown" };
   if (stored.state === "deleted") {
     return { body: { ...base, message: "This phone was deleted. Create a new phone.", fix: { method: "POST", path: "/v1/phones" } } };
   }
   const failed = bootFailure(stored);
-  const reply = androidBootFailed(stored) ? bootAgain(id, failed?.hint)
+  const reply: Reply = androidBootFailed(stored) ? bootAgain(id, failed?.hint)
+    // A start is refused without a codespace. A later read shows if Emuly found it.
+    : failed && createUnconfirmed(stored)
+      ? { body: { message: failed.failure.reason, hint: failed.hint, fix: { method: "GET", path: phonePath(id) } } }
     // Emuly retries by itself, so wait as for any start.
     : failed?.failure.retry === "automatic" ? starting(id, stored)
     : REPLIES[phoneStage(stored)](id, stored);

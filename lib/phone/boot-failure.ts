@@ -13,7 +13,10 @@ const SAFE_REASONS: ReadonlySet<string> =
   new Set([SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, BOOT_FAILED_DETAIL, STOP_UNCONFIRMED]);
 const safeReason = (stored: string | null | undefined, generic: string) => stored && SAFE_REASONS.has(stored) ? stored : generic;
 
-type FailedPhone = PhoneFacts & { codespace_name?: string | null };
+export type FailedPhone = PhoneFacts & { codespace_name?: string | null };
+
+/** GitHub did not confirm the create. It can have worked with only its reply lost: the next sync then finds the codespace. */
+export const createUnconfirmed = (phone: FailedPhone) => phone.state === "error" && Boolean(phone.codespace_name?.startsWith("pending:"));
 
 /** Why the phone failed and the next request for an agent, or null when it did not fail. */
 export function bootFailure(phone: FailedPhone): { failure: BootFailure; hint: string } | null {
@@ -26,8 +29,7 @@ export function bootFailure(phone: FailedPhone): { failure: BootFailure; hint: s
     // A start does nothing for a codespace that already runs, so the phone must stop first.
     case "running": return userAction(safeReason(phone.android_error, "Android did not start."),
       "POST stop, wait_for=stopped, then POST start. Tell the user if it fails again.");
-    // The create can have worked with only its reply lost. The next sync then finds the codespace.
-    default: return phone.codespace_name?.startsWith("pending:")
+    default: return createUnconfirmed(phone)
       ? userAction("GitHub did not confirm a codespace for this phone.",
         "Do not start this phone. Read it again in a few minutes, because Emuly checks GitHub for it. If it still fails, the user can see why at browser_url. Ask the user before you create a new phone.")
       : userAction(safeReason(phone.state_detail, "The phone could not start."),

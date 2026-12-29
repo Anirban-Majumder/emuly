@@ -4,7 +4,7 @@ import { bootProgress } from "./boot-progress.ts";
 import { waitResult } from "./phone-agent-api.ts";
 import { START_PENDING_DETAIL } from "./phone-lifecycle.ts";
 import { STOP_UNCONFIRMED, type PhoneFacts } from "./phone-stage.ts";
-import { phoneStatus } from "./phone-status.ts";
+import { controlState, phoneStatus } from "./phone-status.ts";
 
 test("the dashboard, the API and a ready wait agree on every stored row", () => {
   // kind, title | boot.stage | wait_for=ready
@@ -62,4 +62,15 @@ test("the description shows the stored detail where it says more, and never stay
     const { description } = phoneStatus(fields);
     assert.ok(description && description !== detail, JSON.stringify(fields));
   }
+});
+
+test("the Stop button is off while the phone stops or a keep runs, on the card, the list and the phone page", () => {
+  const rows: [PhoneFacts, string][] = [
+    [{ state: "booting", android_state: "stopping" }, "stopping"], [{ state: "running", android_state: "stopping" }, "stopping"],
+    [{ state: "stopping" }, "stopping"], [{ state: "stopped", keeping: 1 }, "keeping"],
+    // Else the stored state picks Wake or Stop.
+    [{ state: "running", android_state: "failed", android_error: STOP_UNCONFIRMED }, "running"], [{ state: "running", android_state: "failed" }, "running"],
+    [{ state: "booting", setup_failed: 1 }, "booting"], [{ state: "error" }, "error"], [{ state: "stopped" }, "stopped"],
+  ];
+  for (const [stored, expected] of rows) assert.equal(controlState(stored), expected, JSON.stringify(stored));
 });

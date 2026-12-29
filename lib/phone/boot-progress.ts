@@ -39,7 +39,6 @@ export function bootProgress(phone: BootPhone, now: number): BootProgress {
   const ready_at = stage === "ready" ? phone.android_ready_at ?? null : null;
   const failed = bootFailure(phone);
   if (failed) return { stage, elapsed_s: null, stage_elapsed_s: null, ready_at, ...failed };
-  if (!STARTING.has(stage)) return { stage, elapsed_s: null, stage_elapsed_s: null, ready_at };
   const clock = bootClock(phone, now);
   const step = stage === "android_setup" && phone.state_detail ? { step: phone.state_detail } : {};
   const progress = { stage, elapsed_s: secondsSince(clock.total, now), stage_elapsed_s: secondsSince(clock.stage, now), ready_at, ...step };
@@ -74,8 +73,11 @@ const SETUP_LIMIT_MS = SETUP_GIVE_UP_MS + SETUP_RETRY_MS + 5 * 60_000;
  * A retry that joins a boot in progress writes a new android_started_at (performBoot). The stage time
  * then begins again, and the total goes on. So a slow boot is measured by the total, not by the stage.
  *
- * Known limit: after a failed first boot, Retry boot within SETUP_LIMIT_MS of the start keeps the total
- * of that start. The stored columns are the same as for a joined boot. The stage time is correct.
+ * Known limits, because the stored columns of a new boot and of a joined boot are the same:
+ * - After a failed first boot, Retry boot within SETUP_LIMIT_MS of the start keeps the total of that
+ *   start. So the slow note and hint also count from the old start. The stage time is correct.
+ * - A boot that is joined later than SETUP_LIMIT_MS after the start counts from the last join. So the
+ *   total drops, and the note and hint go away.
  */
 export function bootClock(phone: BootPhone, now: number): BootClock {
   const stage = phoneStage(phone);

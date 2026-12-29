@@ -73,13 +73,37 @@ test("create_phone creates the phone and waits until Android is ready", async ()
   const { run, calls } = setup({
     "POST /v1/phones": ok({ id: "p1" }, 201),
     "GET /v1/phones/p1": [ok(phone("booting", "booting")), ok(phone("running", "booting")),
-      // A keep can hold an old "ready". The stage decides.
-      ok({ ...phone("running", "ready"), boot: { stage: "keeping" } }), ok(phone("running", "ready"))],
+      // Emuly tries a failed setup again by itself, so the tool waits.
+      ok({ ...phone("booting", "idle"), boot: { stage: "failed", failure: { retry: "automatic" } } }), ok(phone("running", "ready"))],
   });
   const result = await run("create_phone", { idle_timeout_min: 30 });
   assert.equal(result.status, "ready");
   assert.deepEqual(calls[0].body, { idle_timeout_min: 30 });
   assert.equal(calls.length, 5);
+});
+
+test("create_phone ends at the first read when the phone cannot become ready by itself", async () => {
+  const reads: [string, Route][] = [
+    ["needs the user", ok({ ...phone("error", "idle"), boot: { stage: "failed", failure: { retry: "user_action" } } })],
+    ["stopped", ok(phone("stopped", "idle"))],
+    ["stopping", ok(phone("stopping", "idle"))],
+    ["Android saves", ok(phone("running", "stopping"))],
+    // A keep can hold an old "ready". The stage decides.
+    ["keeping", ok({ ...phone("running", "ready"), boot: { stage: "keeping" } })],
+    ["deleted", ok({ error: "not_found" }, 404)],
+  ];
+  for (const [name, read] of reads) {
+    const { run, calls } = setup({ "POST /v1/phones": ok({ id: "p1" }, 201), "GET /v1/phones/p1": read });
+    assert.equal((await run("create_phone")).status, "not_ready", name);
+    assert.equal(calls.length, 2, name);
+  }
+});
+
+test("manage_phone stop ends when the phone was deleted meanwhile", async () => {
+  const { run, calls } = setup({ "GET /v1/phones": ok({ phones: [phone("running", "ready")] }),
+    "POST /v1/phones/p1/stop": ok({ status: "stopping" }, 202), "GET /v1/phones/p1": ok({ error: "not_found" }, 404) });
+  assert.equal((await run("manage_phone", { action: "stop" })).status, "deleted");
+  assert.equal(calls.length, 3);
 });
 
 test("create_phone stops waiting after 10 minutes", async () => {

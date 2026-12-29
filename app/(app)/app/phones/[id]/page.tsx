@@ -4,7 +4,7 @@ import { shortMessage } from "../../../../../lib/shared/short-message";
 import { PHONE_TABS } from "../../../../../lib/shared/keyboard";
 import { idleLabel } from "../../../../../lib/shared/idle";
 import { machineRows } from "../../../../../lib/shared/machine-specs";
-import { phoneStatus } from "../../../../../lib/phone/phone-status";
+import { controlState, phoneStatus } from "../../../../../lib/phone/phone-status";
 import { androidBootFailed } from "../../../../../lib/phone/phone-stage";
 import { bootClock, bootProgress, STARTING } from "../../../../../lib/phone/boot-progress";
 import Loading from "./loading";
@@ -149,7 +149,7 @@ async function StoredPhone({ phone, user, search }: {
         {screenReady && <Pill kind={status.kind}>{status.label}</Pill>}
         {noCodespace
           ? phone.state === "error" && <Link className={`${s.btn} ${s.btnTiny} ${s.btnGhost}`} href={`/app/phones/${encodeURIComponent(phone.id)}?tab=danger`}>Delete this phone</Link>
-          : <PhoneMutation id={phone.id} state={stage === "keeping" || stage === "stopping" ? stage : phone.state} prominent={phone.state === "stopped"} />}
+          : <PhoneMutation id={phone.id} state={controlState(phone)} prominent={phone.state === "stopped"} />}
         </div>
       </section>
       <div>

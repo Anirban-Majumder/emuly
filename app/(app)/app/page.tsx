@@ -2,6 +2,7 @@ import Loading from "./loading";
 import { Suspense } from "react";
 import { requireUser } from "../../../lib/auth/auth";
 import { listPhones, phoneCard } from "../../../lib/phone/phones";
+import { controlState } from "../../../lib/phone/phone-status";
 import { EmptyPhones } from "@/components/phone/empty-phones";
 import s from "../../../components/console.module.css";
 import { PhoneCollection } from "@/components/phone/phone-collection";
@@ -46,7 +47,7 @@ async function Dashboard({ clock = Date.now, searchParams }: { clock?: () => num
   const warning = hoursWarning(localEstimate, autoStop);
   const defaultCores = 4;
   const now = clock();
-  const cards = phones.map(phone => ({ card: phoneCard(phone), state: phone.keeping ? "keeping" : phone.state,
+  const cards = phones.map(phone => ({ card: phoneCard(phone), state: controlState(phone),
     codespace: phone.codespace_name.startsWith("pending:") ? null : phone.codespace_name,
     lastUsed: phone.last_started_at, retention: retentionStatus(phone, () => now) }));
   return (
