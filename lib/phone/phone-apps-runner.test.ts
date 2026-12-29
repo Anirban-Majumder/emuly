@@ -8,8 +8,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { Readable } from "node:stream";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { adbResult } from "./phone-adb-contract.ts";
 import { createApps } from "../../phone/runner/apps.mjs";
 import { apkUrl, downloadApk } from "../../phone/runner/apk-download.mjs";
+
+const translationHint = "This app has only arm64-v8a code, so it runs translated on this x86_64 phone. Use an x86_64 or universal APK if available.";
 
 /** Output of `aapt2 dump badging` (build-tools 36.0.0). `sdk` and `extra` are whole lines. */
 const badging = ({ versionName = "1.1", sdk = "minSdkVersion:'23'\n", extra = "" } = {}) =>
@@ -324,6 +327,39 @@ test("The phone keeps the last 5 APKs, drops the least recently used one, and a 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test("Inline and direct adb installs inspect all splits in isolation and preserve successful results", async () => {
+  const root = await mkdtemp(join(tmpdir(), "apps-adb-"));
+  try {
+    await mkdir(join(root, "build-tools", "36.0.0"), { recursive: true });
+    let cpu = "x86_64,arm64-v8a";
+    const calls: string[][] = [];
+    const apps = await createApps({ root, sdk: root, booted: async () => true, exclusive: async () => {},
+      adb: async () => cpu,
+      run: async (command: string, args: string[]) => {
+        if (command === "readlink") return "/usr/bin/java";
+        calls.push(args);
+        if (args.includes("broken.apk")) throw new Error("inspection unavailable");
+        if (args.includes("base.apk")) return badging();
+        if (args.includes("x86.apk")) return badging({ extra: "native-code: 'x86'\n" });
+        return badging({ extra: args.includes("native.apk") ? "native-code: 'x86_64'\n" : "native-code: 'arm64-v8a'\n" });
+      } });
+    const success = { exit_code: 0, stdout: "Success", stderr: "" };
+    const direct = { ...success, hint: await apps.adbInstallHint(["arm.apk"]) };
+    assert.equal(direct.hint, translationHint);
+    assert.deepEqual(adbResult(direct), direct);
+    assert.deepEqual(adbResult({ ...success, hint: "x".repeat(513) }), success);
+    assert.equal(await apps.adbInstallHint(["base.apk", "arm.apk"]), translationHint);
+    assert.equal(await apps.adbInstallHint(["arm.apk", "native.apk"]), undefined);
+    assert.equal(await apps.adbInstallHint(["base.apk"]), undefined);
+    assert.equal(await apps.adbInstallHint(["arm.apk", "broken.apk"]), undefined);
+    cpu = "x86_64,x86";
+    assert.match(await apps.adbInstallHint(["x86.apk"]) ?? "", /phone prefers x86_64/);
+    cpu = "";
+    assert.equal(await apps.adbInstallHint(["arm.apk"]), undefined);
+    assert.ok(calls.every(args => args.includes("bwrap") && args.includes("--unshare-all") && args.includes("badging")));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("The APK check reads package, version, min SDK and testOnly from aapt2, and never trusts lines the app adds", { timeout: 30_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "apps-check-"));
   try {
@@ -343,6 +379,7 @@ test("The APK check reads package, version, min SDK and testOnly from aapt2, and
           return "";
         },
         adb: async (args: string[]) => {
+          if (args[1] === "getprop") return "x86_64,arm64-v8a\n";
           if (args[0] === "install") { installArgs = args; return "Success\n"; }
           return "package:com.example.fixture versionCode:2\n";
         }, booted: async () => true, exclusive: async (work: () => Promise<unknown>) => work() });
@@ -351,11 +388,16 @@ test("The APK check reads package, version, min SDK and testOnly from aapt2, and
       await apps.complete(id);
       for (let attempt = 0; attempt < 2000 && !["succeeded", "failed", "interrupted"].includes(apps.status(id).stage); attempt++)
         await new Promise(resolve => setTimeout(resolve, 1));
-      const { stage, errorCode, packageId, versionCode } = apps.status(id);
-      return { stage, errorCode, packageId, versionCode, testFlag: installArgs?.includes("-t"), tools };
+      const { stage, errorCode, packageId, versionCode, hint } = apps.status(id);
+      return { stage, errorCode, packageId, versionCode, hint, testFlag: installArgs?.includes("-t"), tools };
     };
-    const accepted = { stage: "succeeded", errorCode: undefined, packageId: "com.example.fixture", versionCode: "2", testFlag: false,
+    const accepted = { stage: "succeeded", hint: undefined, errorCode: undefined, packageId: "com.example.fixture", versionCode: "2", testFlag: false,
       tools: ["/sdk/build-tools/36.0.0/aapt2", "/sdk/build-tools/36.0.0/apksigner"] };
+    const native = (abis: string) => badging({ extra: `native-code: ${abis}\n` });
+    assert.deepEqual(await check("arm", native("'arm64-v8a'")), { ...accepted, hint: translationHint });
+    assert.deepEqual(await check("native", native("'x86_64'")), accepted);
+    assert.deepEqual(await check("universal", native("'arm64-v8a' 'x86_64'")), accepted);
+    assert.deepEqual(await check("ambiguous", native("'arm64-v8a'\nnative-code: 'x86_64'")), accepted);
     // A quote in meta-data broke apkanalyzer. aapt2 does not print meta-data, but it prints a quote in the name.
     assert.deepEqual(await check("quotes", badging({ versionName: `1.1 {"keyid":"main"}` })), accepted);
     assert.deepEqual(await check("test only", badging({ extra: "testOnly='-1'\n" })), { ...accepted, testFlag: true });

@@ -8,6 +8,7 @@ Get the file with `curl -fsSL "$EMULY_BASE_URL/v1/cli" --create-dirs -o ~/.confi
 same key and base URL as the API. It checks the size and picks `/adb`, `/adb/upload` or the Apps
 endpoint. It prints one line of JSON with `ok`, `route` and the adb output. Use the routes below
 only when the CLI cannot run.
+Before choosing between APKs, run `getprop ro.product.cpu.abilist` in the phone shell. The first ABI is the best match.
 
 **Build and install again and again?** Run `node emuly.mjs dev <phone>` once
 (`references/tasks/native-adb.md`). Your local `adb` then sees the phone, so `adb install -r app.apk`,

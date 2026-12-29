@@ -397,6 +397,7 @@ export function adbResult(value) {
     fail("Invalid adb response.");
   }
   const out = { exit_code: /** @type {number} */ (result.exit_code), stdout: /** @type {string} */ (result.stdout), stderr: /** @type {string} */ (result.stderr) };
+  if (out.exit_code === 0 && typeof result.hint === "string" && result.hint.length <= 512) Object.assign(out, { hint: result.hint });
   // The runner saw bytes that are not text (a binary file read with cat).
   if (result.binary_output === true) Object.assign(out, { binary_output: true });
   // TalkBack was on when the command ran (talkback-route.mjs).

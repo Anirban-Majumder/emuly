@@ -21,18 +21,21 @@ async function install(sizeMiB: number, network: { dns: string; answer?: string[
   const directory = mkdtempSync(join(tmpdir(), "emuly-dns-"));
   const relayed: number[] = [], reasons: (string | undefined)[] = [], completed: Record<string, unknown>[] = [], direct: { size: number; authorization?: string; host?: string }[] = [];
   const read = async (request: AsyncIterable<Buffer>) => { let size = 0; for await (const part of request) size += part.length; return size; };
+  const hint = "Use an x86_64 or universal APK if available.";
+  const installed = { exit_code: 0, stdout: "Success", stderr: "", hint };
   let received = 0;
   const phone = createServer(async (request, response) => {
     direct.push({ size: await read(request), authorization: request.headers.authorization, host: request.headers.host });
     received += direct.at(-1)!.size;
-    response.writeHead(network.phoneStatus ?? 200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, exit_code: 0 }));
+    response.writeHead(network.phoneStatus ?? 200, { "content-type": "application/json" }).end(JSON.stringify(installed));
   });
   const emuly = createServer(async (request, response) => {
     const size = await read(request);
     const reply = (value: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (request.url!.endsWith("/adb")) return reply(installed);
     if (request.url!.endsWith("/adb/upload")) return reply({ url: `https://${HOST}/adb`, headers: { authorization: "Emuly-Upload t" } });
     if (request.url!.endsWith("/content")) { relayed.push(size); reasons.push(request.headers["x-emuly-direct-error"] as string | undefined); return reply({}); }
-    if (request.url!.endsWith("/complete")) { completed.push({ path: request.headers["x-emuly-upload-path"], why: request.headers["x-emuly-direct-error"] }); return reply({ id: "op", stage: "succeeded" }); }
+    if (request.url!.endsWith("/complete")) { completed.push({ path: request.headers["x-emuly-upload-path"], why: request.headers["x-emuly-direct-error"] }); return reply({ id: "op", stage: "succeeded", hint }); }
     if (request.url!.includes("/app-installs")) return reply({ id: "op", stage: "uploading", bytesReceived: network.lostFinal ? received : 0,
       ...(network.ticket === "never" || network.ticket === "late" && request.method === "POST" ? {} : { direct: { url: `https://${HOST}`, ticket: "t" } }), ...(network.relay ? { relay: network.relay } : {}) });
     response.writeHead(404).end();
@@ -96,13 +99,20 @@ https.request = (url, options, reply) => {
     const status = await new Promise(done => child.on("close", done));
     assert.equal(status, 0, stderr);
     const total = (sizes: number[]) => sizes.reduce((sum, size) => sum + size, 0) / MIB;
-    return { route: JSON.parse(stdout).route, relayed: total(relayed), direct: total(direct.map(put => put.size)), puts: direct, reasons, completed,
+    const result = JSON.parse(stdout);
+    assert.equal(result.ok, true);
+    assert.equal(result.hint, hint);
+    return { route: result.route, relayed: total(relayed), direct: total(direct.map(put => put.size)), puts: direct, reasons, completed,
       asked: stderr.split("ASKED ").length - 1, stderr };
   } finally {
     for (const server of [phone, emuly]) { server.closeAllConnections(); server.close(); }
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+test("install: the inline upload preserves the successful install hint", async () => {
+  assert.equal((await install(1, { dns: "ok" })).route, "adb");
+});
 
 test("install: when DNS refuses the phone's address, 1.1.1.1 gives it and nothing goes through the relay", async () => {
   for (const [size, dns] of [[5, "ENOTFOUND"], [18, "EAI_AGAIN"], [18, "EAI_FAIL"]] as const) {

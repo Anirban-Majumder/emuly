@@ -245,7 +245,13 @@ async function adbRoute(req, ticket, key) {
       if (/\binput\b/.test(request.args.join(" ")) || request.args[0] === "text") touchedAt = Date.now();
       const observed = recorder.observeInput(request.args);
       const result = await runAdb(request, directory);
-      if (result.exit_code === 0) observed();
+      if (result.exit_code === 0) {
+        observed();
+        if (request.args[0] === "install" || request.args[0] === "install-multiple") {
+          const hint = await apps.adbInstallHint(request.paths);
+          if (hint) result.hint = hint;
+        }
+      }
       return result;
     });
     try { return await (usesUiAutomation(request.args) ? liveUi.hold(work) : work()); }

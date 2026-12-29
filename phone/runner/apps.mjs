@@ -40,6 +40,17 @@ const errors = [
   [/MISSING_SPLIT/, "split_apk", "Choose a standalone or universal APK. Split APK sets are not supported."],
 ];
 
+// Badging can include app-controlled lines. Ignore ambiguous metadata and never echo arbitrary text.
+const knownAbis = new Set(["armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64", "riscv64", "mips", "mips64"]);
+function nativeAbis(lines) {
+  const fields = lines.filter(line => line.startsWith("native-code:"));
+  if (!fields.length) return [];
+  if (fields.length !== 1) return null;
+  const tokens = fields[0].slice("native-code:".length).trim().split(/\s+/);
+  return tokens.every(token => /^'[a-z0-9_-]+'$/.test(token) && knownAbis.has(token.slice(1, -1)))
+    ? tokens.map(token => token.slice(1, -1)) : null;
+}
+
 /** The phones run Android 16. */
 const MAX_MIN_SDK = 36;
 /**
@@ -63,7 +74,7 @@ function readBadging(output) {
   const minimum = field("minSdkVersion:") ?? "'1'";
   if (!/^'\d+'$/.test(minimum) || Number(minimum.slice(1, -1)) > MAX_MIN_SDK) fail(400, "unsupported_sdk", "This APK requires a newer Android version.");
   // aapt2 prints testOnly='-1' for true, and no line for false.
-  return { packageId, versionCode, testOnly: field("testOnly=") === "'-1'" };
+  return { packageId, versionCode, abis: nativeAbis(lines), testOnly: field("testOnly=") === "'-1'" };
 }
 
 /** Runs one install step and logs how long it took, also when it fails. */
@@ -113,7 +124,7 @@ export async function createApps({ root, sdk, run, adb, exclusive, booted, onCha
   };
   const get = id => { dir(id); const record = records.get(id); if (!record) fail(404, "not_found", "Installation not found."); return record; };
   const view = record => {
-    const { key, fingerprint, chunks, declaredSha, ...result } = record;
+    const { key, fingerprint, chunks, declaredSha, abis: _abis, ...result } = record;
     return { ...result, canCancel: ["uploading", "downloading", "validating"].includes(record.stage) };
   };
   const space = async extra => {
@@ -181,6 +192,11 @@ export async function createApps({ root, sdk, run, adb, exclusive, booted, onCha
   };
   const cleanupSource = record => rm(file(record.id), { force: true });
   const finish = async (record, stage, failure = {}) => {
+    if (stage === "succeeded") {
+      delete record.hint; // The cached upload's "call complete" instruction is now obsolete.
+      const hint = await translationHint(record.abis);
+      if (hint) record.hint = hint;
+    }
     record.stage = stage;
     Object.assign(record, failure);
     await save(record);
@@ -223,13 +239,12 @@ export async function createApps({ root, sdk, run, adb, exclusive, booted, onCha
     await timed(record.id, "server_url_scan", () => scanServerUrls(record, sandbox));
   }
   // APK parsers run without network, home, credentials or writable SDK access.
-  // Returns the sandbox, so the server URL scan runs in the same isolation.
-  async function checkFile(record) {
+  async function apkSandbox(path, timeout = 60_000) {
     const javaHome = (await run("readlink", ["-f", "/usr/bin/java"])).trim().replace(/\/bin\/java$/, "");
     const common = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
       "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib", "--proc", "/proc", "--dev", "/dev",
       "--tmpfs", "/tmp",
-      "--ro-bind", sdk, "/sdk", "--ro-bind", file(record.id), "/input.apk"];
+      "--ro-bind", sdk, "/sdk", "--ro-bind", path, "/input.apk"];
     // bwrap before 0.5 has no --clearenv, and some images still ship 0.4. Clearing the
     // environment through env -i keeps the parser isolated on every bwrap version.
     // The JVM sizes GC and compiler threads by core count, and glibc reserves a 64 MB malloc
@@ -247,14 +262,49 @@ export async function createApps({ root, sdk, run, adb, exclusive, booted, onCha
     } catch {}
     // RLIMIT_NPROC counts every process for the host UID, including unrelated Codespace services.
     // Keep parser CPU/address-space limits without preventing namespace creation on a busy UID.
-    const sandbox = (tool, args) => run("prlimit", ["--as=2147483648", "--cpu=60", "--", "bwrap", ...common, ...environment, tool, ...args], { timeout: 60_000 });
+    const sandbox = (tool, args) => run("prlimit", ["--as=2147483648", "--cpu=60", "--", "bwrap", ...common, ...environment, tool, ...args], { timeout });
+    return { sandbox, javaHome };
+  }
+  async function buildToolsPath() {
+    const tools = (await readdir(join(sdk, "build-tools"))).filter(name => /^[\d.]+$/.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!tools.length) fail(503, "tools_unavailable", "APK verification tools are missing. Update the phone setup.");
+    return `/sdk/build-tools/${tools.at(-1)}`;
+  }
+  async function translationHint(abis) {
+    if (!abis?.length) return;
+    try {
+      const [cpu] = (await adb(["shell", "getprop", "ro.product.cpu.abilist"], { timeout: 1000 })).trim().split(",");
+      if (!knownAbis.has(cpu) || abis.includes(cpu)) return;
+      const translated = cpu === "x86_64" && abis.every(abi => abi.startsWith("arm"));
+      const detail = translated ? `so it runs translated on this ${cpu} phone` : `but this phone prefers ${cpu}`;
+      return `This app has only ${[...new Set(abis)].join(", ")} code, ${detail}. Use an ${cpu} or universal APK if available.`;
+    } catch { /* A missing property cannot change a successful install. */ }
+  }
+  // Inline and direct adb uploads skip checkFile. Inspect only after success, before the files are removed.
+  async function adbInstallHint(paths) {
+    try {
+      const tools = await buildToolsPath();
+      const deadline = performance.now() + 1500;
+      const abis = [];
+      for (const path of paths) {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0) return;
+        const { sandbox } = await apkSandbox(path, remaining);
+        const output = await sandbox(`${tools}/aapt2`, ["dump", "badging", "/input.apk"]);
+        const split = nativeAbis(output.split(/\r?\n/));
+        if (!split) return;
+        abis.push(...split);
+      }
+      return translationHint(abis);
+    } catch { /* Inspection is optional for adb installs. */ }
+  }
+  async function checkFile(record) {
+    const { sandbox, javaHome } = await apkSandbox(file(record.id));
     try {
       await sandbox(`${javaHome}/bin/java`, ["-version"]);
     } catch { fail(503, "isolation_unavailable", "APK inspection isolation is unavailable. Update the phone setup."); }
     try {
-      const tools = (await readdir(join(sdk, "build-tools"))).filter(name => /^[\d.]+$/.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      if (!tools.length) fail(503, "tools_unavailable", "APK verification tools are missing. Update the phone setup.");
-      const buildTools = `/sdk/build-tools/${tools.at(-1)}`;
+      const buildTools = await buildToolsPath();
       // Not apkanalyzer: it fails on a valid APK that has a double quote in a manifest value.
       Object.assign(record, readBadging(await sandbox(`${buildTools}/aapt2`, ["dump", "badging", "/input.apk"])));
       await sandbox(`${buildTools}/apksigner`, ["verify", "/input.apk"]);
@@ -487,7 +537,7 @@ export async function createApps({ root, sdk, run, adb, exclusive, booted, onCha
   }
 
   return {
-    inventory, create, content, complete, cancel,
+    inventory, create, content, complete, cancel, adbInstallHint,
     list: () => ({ operations: [...records.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(view) }),
     status: id => view(get(id)),
     async open(packageId, { restart = false, clearData = false } = {}) {
