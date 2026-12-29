@@ -188,7 +188,7 @@ export const SETUP_RETRY_MS = 10 * 60_000;
 /** The wait before the poller checks a setup that is still working. */
 export const SETUP_CHECK_MS = 20_000;
 /** A setup that still fails this long after the start gives up and stops the codespace, so it uses no more hours. */
-const SETUP_GIVE_UP_MS = 60 * 60_000;
+export const SETUP_GIVE_UP_MS = 60 * 60_000;
 /** A setup that still says "working" this long after the start is stuck (2026-12-02: 6 phones looped for hours). */
 const SETUP_WORKING_GIVE_UP_MS = 30 * 60_000;
 /**
@@ -211,16 +211,15 @@ export function decideSetupRetry({ status, startedAt, now }: { status: "working"
 /** A boot that has not finished after this long is a real failure, not a slow boot. */
 const BOOT_GIVE_UP_MS = 15 * 60_000;
 /**
- * The result of a boot call. `answered`: the runner answered /boot, so its answer is final. Only a
- * broken call may still be booting. `runnerAlive`: the runner then answered /health.
+ * True when a boot call ended but Android may still come up. `answered`: the runner answered /boot, so
+ * its answer is final. Only a broken call may still be booting. `runnerAlive`: the runner then answered /health.
  */
-export function decideBootResult({ booted, answered, runnerAlive, firstStarted, now }: {
+export function isStillBooting({ booted, answered, runnerAlive, firstStarted, now }: {
   booted: boolean; answered: boolean; runnerAlive: boolean; firstStarted: string; now: number;
-}): "ready" | "failed" | "still_booting" {
-  if (booted) return "ready";
+}): boolean {
   // The runner answers but Android is not up yet: boot.sh is still running. Keep "booting" so the
   // next sync joins this boot, instead of reporting a failure for a slow boot.
-  return !answered && runnerAlive && now - Date.parse(firstStarted) < BOOT_GIVE_UP_MS ? "still_booting" : "failed";
+  return !booted && !answered && runnerAlive && now - Date.parse(firstStarted) < BOOT_GIVE_UP_MS;
 }
 
 /** A Keep it request (start, then stop) that has not finished after this long is dropped. A normal one takes a few minutes. */

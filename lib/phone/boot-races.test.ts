@@ -210,6 +210,16 @@ test("a ready whose /health check ends after a failed Stop does not hide the fai
   assert.equal(f.phone().android_error, STOP_UNCONFIRMED);
 });
 
+test("a failed boot does not move the idle clock or the ready time", async t => {
+  const f = raceFixture(t);
+  const { boot, attempt } = await f.start();
+  f.advance(1_000);
+  boot.answer({ booted: false });
+  (await f.next("/health")).answer({ booted: false });
+  await f.settled();
+  assert.deepEqual(f.row(), { state: "running", android_state: "failed", android_started_at: attempt, ...EARLIER });
+});
+
 test("a boot result changes only the phone and the user that it names", async t => {
   const f = raceFixture(t);
   const attempt = at(0);

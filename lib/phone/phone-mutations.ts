@@ -14,7 +14,7 @@ import { GitHubError, type Codespace, type createGitHubClient } from "../github/
 import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
-import { createDefinitelyFailed, decideBootResult, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart, decideStop,
+import { createDefinitelyFailed, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart, decideStop, isStillBooting,
   KEEP_MAX_MS, phoneState, SETUP_CHECK_MS, SETUP_FAILURE_DETAIL, SETUP_RETRY_MS, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
 import { candidatePhoneName, PHONE_ID } from "../shared/phone-name.ts";
 import { createDiagnostics, measure, newDiagnosticId } from "../diagnostics/diagnostics.ts";
@@ -194,7 +194,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
           console.error(`[boot] ${id}: /health check failed`, healthError instanceof Error ? healthError.name : "unknown");
         }
       }
-      if (decideBootResult({ booted, answered, runnerAlive, firstStarted, now: clock() }) === "still_booting") {
+      if (isStillBooting({ booted, answered, runnerAlive, firstStarted, now: clock() })) {
         console.warn(`[boot] ${id}: Android still booting; the next sync joins this boot`);
         return;
       }

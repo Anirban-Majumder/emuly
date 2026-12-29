@@ -251,6 +251,20 @@ test("start and stop are refused before GitHub for a phone with no codespace and
   assert.deepEqual([...f.events(), ...f.events("phone-bbbb")], []);
 });
 
+test("a stop during the stop phase of a Keep it is refused, not taken as done", async t => {
+  const f = fixture(t);
+  f.add("ShuttingDown", { state: "stopping" });
+  f.sqlite.prepare("INSERT INTO phone_keeps (phone_id, phase, requested_at) VALUES (?, 'stopping', ?)").run(PHONE, at(0));
+  await assert.rejects(f.service.stop(1, PHONE), /Keep it is in progress/);
+});
+
+for (const github of ["Unavailable", "Queued"]) test(`a start while GitHub reports ${github} sends a start request`, async t => {
+  const f = fixture(t);
+  f.add(github);
+  await f.service.start(1, PHONE);
+  assert.equal(f.count("start"), 1);
+});
+
 // Setup
 
 test("a failed setup runs again after 10 minutes, not before, and a success then clears the failure", async t => {
@@ -515,6 +529,20 @@ for (const { phase, github, call, left, message } of [
   assert.deepEqual(f.calls, call ? ["list", call] : ["list"]);
   assert.equal(f.sqlite.prepare("SELECT phase FROM phone_keeps").get()?.phase, left);
   assert.equal(f.events().filter(text => /^(Keep it.*(accepted|failed)|Phone kept)/.test(text)).at(-1), message);
+});
+
+for (const { phase, github, message } of [
+  { phase: "stopping", github: "Shutdown", message: "Keep it stopped after 30 minutes without finishing." },
+  { phase: "starting", github: "Failed", message: "Keep it failed: GitHub reports Failed." },
+  { phase: "starting", github: "Deleted", message: "Keep it failed: GitHub reports Deleted." },
+]) test(`Keep it in phase ${phase} after 30 minutes while GitHub reports ${github}: ${message}`, async t => {
+  const f = fixture(t);
+  f.add(github);
+  f.sqlite.prepare("INSERT INTO phone_keeps (phone_id, phase, requested_at) VALUES (?, ?, ?)").run(PHONE, phase, at(0));
+  f.advance(30 * MINUTE);
+  await f.service.sync(1);
+  assert.equal(f.events().at(-1), message);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM phone_keeps").get()?.n, 0);
 });
 
 // Creation

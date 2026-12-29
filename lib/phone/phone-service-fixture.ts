@@ -15,7 +15,7 @@ import { createPhoneService } from "./phone-mutations.ts";
  */
 export const PHONE = "phone-aaaa";
 export const CODESPACE = "space-aaaa";
-export const START_TIME = Date.parse("2026-11-07T00:00:00.000Z");
+const START_TIME = Date.parse("2026-11-07T00:00:00.000Z");
 export const at = (ms: number) => new Date(START_TIME + ms).toISOString();
 
 type GitHubCall = "list" | "get" | "start" | "stop" | "create" | "delete" | "machines";
@@ -65,12 +65,11 @@ export function phoneServiceFixture(options: ServiceOptions = {}) {
     return Response.json(view(name));
   }
   const github = createGitHubClient({ database, accessToken: async () => "synthetic", fetch: fetcher });
-  /** A second service on the same database is a server with no shared memory. */
-  const newService = (more: ServiceOptions = {}) => createPhoneService({ database, github, clock: () => now,
-    userLockWaitMs: 0, sleep: () => new Promise<void>(() => {}), ...options, ...more });
+  const service = createPhoneService({ database, github, clock: () => now,
+    userLockWaitMs: 0, sleep: () => new Promise<void>(() => {}), ...options });
 
   return {
-    database, sqlite, codespaces, calls, answers, newService, service: newService(),
+    database, sqlite, codespaces, calls, answers, service,
     now: () => now,
     advance: (ms: number) => { now += ms; },
     count: (call: GitHubCall) => calls.filter(item => item === call).length,
