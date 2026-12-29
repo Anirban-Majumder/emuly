@@ -489,6 +489,27 @@ test("a setup that still runs keeps its result when GitHub reports an unknown st
   assert.equal(runs, 1);
 });
 
+test("a setup of the old start cannot write its failure into a new start", async t => {
+  const old = Promise.withResolvers<"working">();
+  let runs = 0;
+  const f = fixture(t, { setup: async () => ++runs === 1 ? old.promise : "working" });
+  f.add("Available", { state: "booting", last_started_at: at(0) });
+  await f.service.sync(1);
+  await until(() => runs, "the old setup to begin");
+  f.codespaces.get(CODESPACE)!.state = "Failed";
+  await f.service.sync(1);
+  f.answers.start = startsAs("Starting");
+  await f.service.start(1, PHONE);
+  old.reject(new Error("the old codespace is gone"));
+  await f.settled();
+  assert.ok(!f.events().includes("Phone setup failed."));
+  assert.equal(f.phone().state_detail, null);
+  f.codespaces.get(CODESPACE)!.state = "Available";
+  await f.service.sync(1);
+  await f.settled();
+  assert.ok(runs > 1, "the new start gets its own setup at once");
+});
+
 for (const reply of ["Starting", "Available", "refused"]) test(`a start of a phone that waits for its setup retry while GitHub reports Unavailable: ${reply}`, async t => {
   let runs = 0, result: "failed" | "working" = "failed";
   const f = fixture(t, { setup: async () => { runs++; return setupResult(result); } });
