@@ -17,12 +17,13 @@ import { createLinksNotifier, linksSummary } from "./links-notifier.mjs";
 import { liveQualities, qualities } from "./scrcpy-protocol.mjs";
 import { createApps, CHUNK_SIZE } from "./apps.mjs";
 import { createAdbSlot, createAndroidAdb } from "./android-adb.mjs";
+import { createAndroidLifecycle } from "./android-lifecycle.mjs";
 import { startAgentDeviceProxy } from "./agent-device-proxy.mjs";
 import { pullSize, ADB_DOWNLOAD_MAX_BYTES, ADB_FILES_MAX, ADB_UPLOAD_MAX_BYTES,
   adbArguments, adbTimeout, isDownload, isScreencap, planInputText } from "./adb-protocol.mjs";
 import { AppError } from "./apk-download.mjs";
 import { createAdbReplay } from "./adb-replay.mjs";
-import { HttpError, createKeyedAdb, createTextRoute, idempotencyKey } from "./routes.mjs";
+import { HttpError, bootOptions, createKeyedAdb, createTextRoute, idempotencyKey } from "./routes.mjs";
 import { createFileFetches } from "./file-fetch.mjs";
 import { createLinks } from "./links.mjs";
 import { createEgress } from "./egress.mjs";
@@ -53,24 +54,33 @@ const runnerKey = createRunnerKey({ file: join(ROOT, ".runner-key") });
 const hostInfo = createHostInfo({ log: message => console.log(message) });
 await runnerKey.load();
 const PORT = Number(process.env.RUNNER_PORT ?? PORTS.RUNNER);
-let lifecycle = Promise.resolve();
-let boot;
-let stopping;
-/** True once the cached stop has finished. A boot then clears it, so the next stop runs again. */
-let stopSettled = false;
-/** True when a boot came while the cached stop still ran. The stop then drops its cache as it ends. */
-let bootDuringStop = false;
-const STOP_ANSWER_MS = 80_000;
 // Busy work for GET /health: the server updates a running runner only when nothing uses it.
-let lifecycleWork = 0;
 let requestsInFlight = 0;
 let lastRequestAt = Date.now();
-function exclusive(work) {
-  lifecycleWork++;
-  const result = lifecycle.then(work).finally(() => { lifecycleWork--; });
-  lifecycle = result.catch(() => {});
-  return result;
-}
+// The parts below are made later in this file. A boot or stop comes only from a request, so they exist then.
+const lifecycle = createAndroidLifecycle({ root: ROOT, script, booted,
+  // A new emulator makes every open scrcpy session invalid.
+  beforeBoot: () => scrcpy.closeAll(),
+  afterBoot: async () => {
+    apps.resume();
+    talkback.reset();
+    // A new emulator has no adb reverse rules. Put back the links of this runner.
+    await links.reapply();
+    await applyUdpRules().catch(() => {});
+    // Saved CA certs live in a tmpfs on the phone, so each boot puts them back (system-write.mjs).
+    await system.apply().catch(error => console.log(`system: CA certs not applied: ${error.status ? error.message : "error"}`));
+  },
+  prepareStop: () => apps.stop(),
+  beforeStop: () => {
+    scrcpy.closeAll();
+    for (const client of streams.clients) client.close();
+    direct.revoke();
+    links.clear();
+  },
+  onBoot: (ok, attempt, note) => {
+    if (attempt) void events.send(ok ? "boot.ready" : "boot.failed", { attempt, ...(note ? { note } : {}) });
+  },
+});
 
 function int(value) {
   const n = Number(value);
@@ -315,7 +325,7 @@ const events = createEvents({ file: join(ROOT, ".events"), log: message => conso
 const notifier = createInstallNotifier({
   send: (view, isStale) => events.send("install.state", { seq: view.seq, operation: view }, { stale: isStale }),
 });
-const apps = await createApps({ root: join(ROOT, "data", "app-installs"), sdk: SDK, run, adb, exclusive, booted, onChange: view => notifier.notify(view) });
+const apps = await createApps({ root: join(ROOT, "data", "app-installs"), sdk: SDK, run, adb, exclusive: lifecycle.exclusive, booted, onChange: view => notifier.notify(view) });
 
 // File fetch (file-fetch.mjs): a public HTTPS file goes from the internet to the phone with no stop on the way.
 // The dest passed fetchDest(): plain characters only, so it is safe inside the device shell quotes below.
@@ -398,7 +408,6 @@ void linksNotifier.check();
 // A new runner has no links, so any reverse rule on the phone is left from the last runner.
 void links.sweep().catch(() => {});
 
-let bootAttempt;
 // A Google Play phone (docs/play-store-plan.md) runs a production image: no su and no adb root.
 // setup.sh writes the image into the AVD config.ini, so this needs no adb and works before boot.
 // Only a successful read is cached: a missing config.ini (AVD not made yet) must not fix the answer at false.
@@ -414,17 +423,6 @@ async function requireRoot(feature) {
 
 // The background stop and boot of POST /system/writable.
 let systemRestart;
-// What boot.sh's empty home screen check did on the last boot: "restarted" or "still_missing", else
-// undefined. boot.sh explains the race. Emuly writes it into the phone's events for users and agents.
-let bootNote;
-const BOOT_NOTES = ["restarted", "still_missing", "not_repaired"];
-async function readBootNote() {
-  const text = (await readFile(join(ROOT, ".boot-note"), "utf8").catch(() => "")).trim();
-  return BOOT_NOTES.includes(text) ? text : undefined;
-}
-function pushBoot(ok) {
-  if (bootAttempt) void events.send(ok ? "boot.ready" : "boot.failed", { attempt: bootAttempt, ...(bootNote ? { note: bootNote } : {}) });
-}
 
 const SCREENSHOT_REUSE_MS = 1_000;
 let shot; // { epoch, at, png } or { epoch, pending }
@@ -457,61 +455,12 @@ const talkback = createTalkback({ adb, adbPath: ADB, espeakApk: join(ROOT, "runn
   keepReading: () => recorder.recording() });
 
 const routes = {
-  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "apkInstallFlags", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "screenshotWebp", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(bootNote ? { boot_note: bootNote } : {}),
-    busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycleWork + fetches.active() + (adbSlot.busy() ? 1 : 0) + (boot || stopping ? 1 : 0),
+  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "apkInstallFlags", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "screenshotWebp", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(lifecycle.bootNote() ? { boot_note: lifecycle.bootNote() } : {}),
+    busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycle.work() + fetches.active() + (adbSlot.busy() ? 1 : 0),
       idle_ms: Date.now() - lastRequestAt } }),
 
-  "POST /boot": ({ diagnosticOperation, attempt, repairHome }) => {
-    if (stopSettled) { stopping = undefined; stopSettled = false; } else if (stopping) bootDuringStop = true;
-    // Emuly sends its boot attempt id; a retry that joins this boot sends the newer one.
-    if (typeof attempt === "string" && attempt.length <= 40) bootAttempt = attempt;
-    return boot ??= exclusive(async () => {
-      const start = Date.now();
-      bootNote = undefined;
-      // A new emulator makes every open scrcpy session invalid.
-      scrcpy.closeAll();
-      const operation = typeof diagnosticOperation === "string" && /^[a-f0-9]{32}$/.test(diagnosticOperation) ? diagnosticOperation : undefined;
-      await run("bash", [join(ROOT, "scripts", "boot.sh")], { timeout: 600000,
-        env: { ...process.env, EMULY_DIAGNOSTICS: operation ? "1" : "0",
-        // Emuly sends true only when a person started the phone from the dashboard (boot.sh, empty home screen check).
-        EMULY_REPAIR_HOME: repairHome === true ? "1" : "0", PH_OPERATION_ID: operation ?? "disabled" } });
-      bootNote = await readBootNote();
-      apps.resume();
-      talkback.reset();
-      // A new emulator has no adb reverse rules. Put back the links of this runner.
-      await links.reapply();
-      await applyUdpRules().catch(() => {});
-      // Saved CA certs live in a tmpfs on the phone, so each boot puts them back (system-write.mjs).
-      await system.apply().catch(error => console.log(`system: CA certs not applied: ${error.status ? error.message : "error"}`));
-      return { booted: await booted(), seconds: Math.round((Date.now() - start) / 1000), ...(bootNote ? { note: bootNote } : {}) };
-    }).then(result => { pushBoot(result.booted); return result; }, error => { pushBoot(false); throw error; })
-      .finally(() => { boot = undefined; });
-  },
-
-  // GitHub's port forward ends a request after about 100 s, but stop.sh may wait 120 s for qemu.
-  // So answer within 80 s. A later POST /stop joins the same stop and reports its result.
-  "POST /stop": async () => {
-    if (!stopping) { stopSettled = false; bootDuringStop = false; }
-    stopping ??= (async () => { await apps.stop(); return exclusive(async () => {
-      const start = Date.now();
-      scrcpy.closeAll();
-      for (const client of streams.clients) client.close();
-      direct.revoke();
-      links.clear();
-      await script("stop.sh");
-      return { stopped: true, seconds: Math.round((Date.now() - start) / 1000) };
-    }); })().finally(() => {
-      // A boot queued behind this stop: the next POST /stop must stop Android again, not join this result.
-      if (bootDuringStop) { bootDuringStop = false; stopping = undefined; stopSettled = false; return; }
-      stopSettled = true;
-      // A late POST /stop within 60 s still joins this result. Clear only this stop, not a newer one.
-      const settled = stopping;
-      setTimeout(() => { if (stopping === settled) { stopping = undefined; stopSettled = false; } }, 60_000);
-    });
-    let timer;
-    const pending = new Promise(resolve => { timer = setTimeout(() => resolve({ stopped: false, pending: true }), STOP_ANSWER_MS); });
-    try { return await Promise.race([stopping, pending]); } finally { clearTimeout(timer); }
-  },
+  "POST /boot": body => lifecycle.boot(bootOptions(body)),
+  "POST /stop": () => lifecycle.stop(),
 
   "POST /key": async ({ key }) => {
     const keys = { home: "3", back: "4" };
@@ -580,12 +529,8 @@ const routes = {
     if (systemRestart) throw new HttpError(409, "Android is already restarting for a system change. Wait for it to be ready.");
     if (await system.writable() === on) return { writable_system: on, changed: false, restarting: false };
     await system.setWritable(on);
-    if (!await booted() && !boot) return { writable_system: on, changed: true, restarting: false };
-    systemRestart = (async () => {
-      const stopped = await routes["POST /stop"]();
-      if (stopped.pending) await stopping;
-      await routes["POST /boot"]({ attempt });
-    })().catch(error => console.log(`system: restart failed: ${error?.name ?? "error"}`)).finally(() => { systemRestart = undefined; });
+    if (!await booted() && !lifecycle.booting()) return { writable_system: on, changed: true, restarting: false };
+    systemRestart = lifecycle.restart(bootOptions({ attempt })).catch(error => console.log(`system: restart failed: ${error?.name ?? "error"}`)).finally(() => { systemRestart = undefined; });
     return { writable_system: on, changed: true, restarting: true };
   },
   // { pem }: save a CA cert and put it into the running Android now. No restart.
