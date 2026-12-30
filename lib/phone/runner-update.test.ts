@@ -5,18 +5,11 @@ import { createClient } from "../data/async-database.ts";
 import { migrateForTest } from "../data/test-database.ts";
 import { withLease } from "../data/coordination.ts";
 import { createScriptsCache } from "./phone-setup-files.ts";
-import { createRunnerUpdater, runnerCurrent, runnerIdle, RUNNER_UPDATE, type RunnerHealth, type UpdatePhone } from "./runner-update.ts";
+import { createRunnerUpdater, runnerIdle, RUNNER_UPDATE, type RunnerHealth, type UpdatePhone } from "./runner-update.ts";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
 const OLD = new Date(NOW - 10 * 60_000).toISOString();
 const quietBusy = { viewers: 0, links: 0, work: 0, idle_ms: 60_000 };
-
-test("version match: the same version and scripts hash is current; anything else is old", () => {
-  assert.equal(runnerCurrent({ ok: true, version: 17, scripts: "abc" }, 17, "abc"), true);
-  assert.equal(runnerCurrent({ ok: true, version: 16, scripts: "abc" }, 17, "abc"), false);
-  assert.equal(runnerCurrent({ ok: true, version: 17, scripts: "old" }, 17, "abc"), false);
-  assert.equal(runnerCurrent(null, 17, "abc"), false);
-});
 
 test("safe time on the runner: no viewer, no link, no work, and no request in the last 30 s", () => {
   assert.equal(runnerIdle({ busy: quietBusy }), true);
@@ -72,7 +65,7 @@ test("a script change updates only the phones whose file list has that script", 
   await client.execute("UPDATE phones SET play_store = 1 WHERE id = 'play'");
   const scripts = createScriptsCache(files => files.includes("play-only.sh") ? "play-changed" : "before");
   const updated = new Set<string>();
-  const expected = (phone: UpdatePhone) => scripts(phone.playStore ? ["shared.sh", "play-only.sh"] : ["shared.sh"]);
+  const expected = (phone: UpdatePhone) => scripts(phone.choices?.playStore ? ["shared.sh", "play-only.sh"] : ["shared.sh"]);
   const updater = createRunnerUpdater({
     database: client, version: 17, scripts: expected, clock: () => NOW, pause: async () => {}, log: () => {},
     health: async phone => ({ ok: true, version: 17, scripts: updated.has(phone.id) ? expected(phone) : "before", busy: quietBusy }),
@@ -237,4 +230,79 @@ test("one health update keeps runner changes independent of disk freshness", asy
     await check({ image_version: 3 }, [1], [18, 3, 1487, 4100, latest]);
     await check({}, [], [18, 3, 1487, 4100, latest]);
   } finally { client.close(); }
+});
+
+/** One pass over phones that differ only in their row and their /health. `on` runs when the updater reads the Android idle time. */
+async function onePass(phones: { id: string; row?: string; health?: RunnerHealth; after?: RunnerHealth }[], { version = 17, on = async (_client: ReturnType<typeof createClient>) => {} } = {}) {
+  const client = await database([]);
+  const installs: string[] = []; const probes: string[] = []; const logs: string[] = [];
+  let now = NOW;
+  for (const [i, { id, row }] of phones.entries()) {
+    // One user each: a user's phones wait for each other's lease.
+    await client.execute({ sql: "INSERT INTO users (id, github_id, login, token_cipher, token_scopes, created_at, last_seen_at) VALUES (?, ?, 'x', X'00', 'codespace', '2026-01-01', '2026-01-01')", args: [i + 10, i + 100] });
+    await client.execute({ sql: `INSERT INTO phones (id, user_id, codespace_name, repo_full_name, machine, state, android_state, created_at, idle_timeout_min, last_activity_at)
+      VALUES (?, ?, ?, 'r/t', 'm', 'running', 'ready', '2026-11-01', 30, ?)`, args: [id, i + 10, `space-${id}`, OLD] });
+    if (row) await client.execute({ sql: `UPDATE phones SET ${row} WHERE id = ?`, args: [id] });
+  }
+  const updater = createRunnerUpdater({
+    database: client, version, scripts: phone => phone.choices.playStore ? "play" : "standard", clock: () => now,
+    pause: async ms => { now += ms; }, log: line => { logs.push(line); },
+    health: async phone => {
+      const { health, after } = phones.find(({ id }) => id === phone.id)!;
+      if (installs.includes(phone.id)) return after ?? { ok: true, version, scripts: phone.choices?.playStore ? "play" : "standard" };
+      // The Android check is a request to the runner, so idle_ms starts again.
+      return { ok: true, version: 16, scripts: "old", ...health, busy: { ...quietBusy, ...(probes.includes(phone.id) ? { idle_ms: 5 } : {}), ...health?.busy } };
+    },
+    androidIdleMs: async phone => { probes.push(phone.id); await on(client); return null; },
+    install: async phone => { installs.push(phone.id); return { state: "ready" }; },
+    withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work),
+  });
+  return { results: Object.fromEntries(await updater.pass()), installs, probes, logs, client, again: async () => Object.fromEntries(await updater.pass()) };
+}
+
+test("one pass installs only on the outdated phone: not on a current, newer, busy, unknown or conflicting one", async () => {
+  const { results, installs, probes, client } = await onePass([
+    { id: "current", health: { version: 17, scripts: "standard" } },
+    { id: "outdated" },
+    { id: "legacy", row: "device_preset = 'generic', play_store = 0", health: { version: 12, scripts: undefined } },
+    { id: "play", row: "play_store = 1", health: { play_store: true } },
+    { id: "newer", health: { version: 18 } },
+    { id: "watched", health: { busy: { viewers: 1 } } },
+    { id: "unknown", row: "device_preset = 'pixel_12'" },
+    { id: "conflict", row: "play_store = 1", health: { play_store: false } },
+  ]);
+  assert.deepEqual(results, { current: "current", outdated: "updated", legacy: "updated", play: "updated", newer: "newer", watched: "busy", unknown: "skipped", conflict: "skipped" });
+  assert.deepEqual(installs.sort(), ["legacy", "outdated", "play"]);
+  assert.deepEqual(probes.sort(), ["legacy", "outdated", "play"], "a skipped phone gets no Android check");
+  client.close();
+});
+
+test("a skipped phone logs one safe line, has no backoff and still saves its disk values", async () => {
+  const { logs, again, client } = await onePass([{ id: "p1", row: "device_preset = 'pixel_12'", health: { image_version: 2, disk_free_mb: 9000, disk_total_mb: 30000 } }]);
+  assert.deepEqual(await again(), { p1: "skipped" });
+  assert.deepEqual(logs, ["[runner-update] p1 skipped (unknown saved settings)"]);
+  assert.equal((await client.execute("SELECT disk_free_mb FROM phones")).rows[0]!.disk_free_mb, 9000);
+  await client.execute("UPDATE phones SET device_preset = 'pixel_9'");
+  assert.deepEqual(await again(), { p1: "updated" }, "no wait after the choice is known");
+  client.close();
+});
+
+test("a stop, a use or an unknown choice that comes during the check wins over the update", async () => {
+  for (const [change, result] of [["state = 'stopping'", "busy"], [`last_activity_at = '${new Date(NOW).toISOString()}'`, "busy"], ["device_preset = 'pixel_12'", "skipped"]] as const) {
+    const { results, installs, client } = await onePass([{ id: "p1" }], { on: async db => { await db.execute(`UPDATE phones SET ${change}`); } });
+    assert.deepEqual([results, installs], [{ p1: result }, []], change);
+    client.close();
+  }
+  const phone = { id: "p1", health: {} as RunnerHealth };
+  const { results, installs, client } = await onePass([phone], { on: async () => { phone.health = { busy: { viewers: 1 } }; } });
+  assert.deepEqual([results, installs], [{ p1: "busy" }, []], "a viewer opened");
+  client.close();
+});
+
+test("the confirmation uses the same rules: another image or stale scripts is not updated, a newer runner stays", async () => {
+  const confirm = async (after: RunnerHealth) => { const { results, client } = await onePass([{ id: "p1", after }]); client.close(); return results.p1; };
+  assert.equal(await confirm({ ok: true, version: 17, scripts: "standard", play_store: true }), "failed");
+  assert.equal(await confirm({ ok: true, version: 17, scripts: "old" }), "failed");
+  assert.equal(await confirm({ ok: true, version: 18 }), "newer");
+  assert.equal(await confirm({ ok: true, version: 17, scripts: "standard", play_store: false }), "updated");
 });

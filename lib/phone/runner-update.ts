@@ -2,6 +2,7 @@ import type { Client } from "@libsql/client";
 import { eachLimited } from "./scheduler.ts";
 import { CoordinationBusyError } from "../data/coordination.ts";
 import { storageState } from "./storage-state.ts";
+import { imageConflict, keyMatches, runnerFit, savedChoices, type PhoneChoices } from "./runner-compatibility.ts";
 
 /** What GET /health on a runner returns. `busy` exists from runner version 17. */
 export type RunnerHealth = {
@@ -41,43 +42,34 @@ export const RUNNER_UPDATE = {
   backoffMs: [5 * 60_000, 15 * 60_000, 60 * 60_000],
 } as const;
 
-/** `key`: the expected runner key fingerprint. Undefined skips that check (callers without a key source). */
-export function runnerCurrent(health: RunnerHealth | null, version: number, scripts: string, key?: string | null) {
-  return health?.ok === true && health.version === version && health.scripts === scripts
-    && (key === undefined || (health.key ?? null) === key);
-}
-
-/**
- * The runner is newer than this server's copy. This server is then an old deploy (for example the VM
- * scheduler before its redeploy), and it must not install its older runner over the newer one.
- */
-export function runnerNewer(health: RunnerHealth | null, version: number) {
-  return health?.ok === true && typeof health.version === "number" && health.version > version;
-}
-
 /**
  * The runner restarts only when nobody uses it: no stream viewer (a recording counts as one),
  * no link, no request in progress, and no request in the last RUNNER_UPDATE.runnerQuietMs.
  * A runner older than 17 does not report `busy`; then the server-side quiet time decides alone.
  */
 export function runnerIdle(health: RunnerHealth) {
-  const busy = health.busy;
-  if (!busy) return true;
-  return (busy.viewers ?? 0) === 0 && (busy.links ?? 0) === 0 && (busy.work ?? 0) === 0
-    && (busy.idle_ms ?? 0) >= RUNNER_UPDATE.runnerQuietMs;
+  return !runnerInUse(health) && (!health.busy || (health.busy.idle_ms ?? 0) >= RUNNER_UPDATE.runnerQuietMs);
 }
 
-export type UpdatePhone = { userId: number; id: string; codespaceName: string; lastActivityAt: string | null; devicePreset: string | null; playStore?: boolean };
+/** A viewer, a link or a request right now. */
+function runnerInUse({ busy }: RunnerHealth) {
+  return Boolean(busy?.viewers || busy?.links || busy?.work);
+}
+
+/** `choices` null: a newer deploy saved a choice that this server does not know. */
+export type UpdatePhone = { userId: number; id: string; codespaceName: string; lastActivityAt: string | null; choices: PhoneChoices | null };
+/** A phone that this server may install on. */
+export type KnownPhone = UpdatePhone & { choices: PhoneChoices };
 
 export type RunnerUpdateDeps = {
   database: Client;
   version: number;
   /** The hash of the files that this server installs on the phone (phone-setup-files.ts). */
-  scripts: (phone: UpdatePhone) => string;
+  scripts: (phone: KnownPhone) => string;
   health: (phone: UpdatePhone) => Promise<RunnerHealth | null>;
   androidIdleMs: (phone: UpdatePhone) => Promise<number | null>;
   /** Writes the new files and restarts only the runner (setupPhone). Android keeps running. */
-  install: (phone: UpdatePhone) => Promise<{ state: string }>;
+  install: (phone: KnownPhone) => Promise<{ state: string }>;
   /** Expected runner key fingerprint for a codespace (direct-ticket.ts). Undefined: no key check. */
   keyFingerprint?: (codespaceName: string) => string | null | undefined;
   /** Runs work under the user's phone lease, so a start or a stop waits. Throws when the lease is busy. */
@@ -98,6 +90,8 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
   const active = new Set<string>();
   /** Last storage state logged per phone, so a change is logged once (docs/phone-image-versioning.md). */
   const storageSeen = new Map<string, string>();
+  /** Last skip reason logged per phone, so a phone that stays skipped is logged once. */
+  const skipSeen = new Map<string, string>();
 
   // TODO: Make updates safer with a staged rollout. Today a deploy gives a new RUNNER_VERSION to every quiet phone.
   // Give it to a few phones first, compare their failures with the old version, then continue or stop the rollout.
@@ -108,13 +102,12 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
       JOIN users u ON u.id = p.user_id WHERE u.blocked = 0 AND p.state = 'running' AND p.android_state = 'ready'
       AND p.codespace_name NOT LIKE 'pending:%'`)).rows;
     return rows.map(row => ({ userId: Number(row.user_id), id: String(row.id), codespaceName: String(row.codespace_name),
-      lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at),
-      devicePreset: row.device_preset == null ? null : String(row.device_preset), playStore: Number(row.play_store ?? 0) === 1 }));
+      lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at), choices: savedChoices({ device_preset: row.device_preset, play_store: row.play_store }) }));
   }
 
-  function quiet(phone: UpdatePhone, now: number) {
-    if (!phone.lastActivityAt) return true;
-    const at = Date.parse(phone.lastActivityAt);
+  function quiet({ lastActivityAt }: Pick<UpdatePhone, "lastActivityAt">, now: number) {
+    if (!lastActivityAt) return true;
+    const at = Date.parse(lastActivityAt);
     return !Number.isFinite(at) || now - at >= RUNNER_UPDATE.quietMs;
   }
 
@@ -126,10 +119,32 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
     return "failed" as const;
   }
 
-  async function stillReady(phone: UpdatePhone) {
-    const row = (await database.execute({ sql: `SELECT 1 FROM phones WHERE id = ? AND user_id = ? AND state = 'running'
-      AND android_state = 'ready' AND codespace_name = ?`, args: [phone.id, phone.userId, phone.codespaceName] })).rows[0];
-    return Boolean(row);
+  /** The phone as it is saved now, or undefined when it does not run any more. */
+  async function reread(phone: UpdatePhone) {
+    const row = (await database.execute({ sql: `SELECT last_activity_at, device_preset, play_store FROM phones WHERE id = ? AND user_id = ?
+      AND state = 'running' AND android_state = 'ready' AND codespace_name = ?`, args: [phone.id, phone.userId, phone.codespaceName] })).rows[0];
+    return row && { ...phone, lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at), choices: savedChoices({ device_preset: row.device_preset, play_store: row.play_store }) };
+  }
+
+  /**
+   * What to do with a phone that answers, by the rules of a phone start (runner-compatibility.ts). A phone whose
+   * saved choices are unknown, or are not the Android image it has, gets nothing: this server may have the wrong files for it.
+   */
+  function decide(phone: UpdatePhone, health: RunnerHealth): "current" | "newer" | "install" | "skipped" | "busy" {
+    const reason = !phone.choices ? "unknown saved settings" : imageConflict(health, phone.choices) ? "another Android image than the saved one" : undefined;
+    if (reason) {
+      if (skipSeen.get(phone.id) !== reason) {
+        if (skipSeen.size >= 5000) skipSeen.clear();
+        skipSeen.set(phone.id, reason);
+        log(`[runner-update] ${phone.id} skipped (${reason})`);
+      }
+      return "skipped";
+    }
+    skipSeen.delete(phone.id);
+    const fit = runnerFit(health, version, scripts(phone as KnownPhone));
+    if (fit === "none") return "busy";
+    if (fit === "newer" || (fit === "current" && keyMatches(health, keyFingerprint(phone.codespaceName)))) return fit;
+    return "install";
   }
 
   /** Keeps phones.runner_version at the last version /health reported. Writes only on a change. */
@@ -176,7 +191,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
     log(`[storage] ${phone.id}: ${state.kind} image=${imageVersion ?? "?"} free_mb=${diskFreeMb ?? "?"}`);
   }
 
-  type Result = "current" | "newer" | "busy" | "updated" | "failed" | "waiting";
+  type Result = "current" | "newer" | "skipped" | "busy" | "updated" | "failed" | "waiting";
   async function updateOne(phone: UpdatePhone): Promise<Result> {
     const now = clock();
     const backoff = failures.get(phone.id);
@@ -188,28 +203,35 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
     if (!before) return "busy";
     await recordHealth(phone, before);
     if (!quiet(phone, now)) return "busy";
-    if (runnerNewer(before, version)) { failures.delete(phone.id); return "newer"; }
-    if (runnerCurrent(before, version, scripts(phone), keyFingerprint(phone.codespaceName))) { failures.delete(phone.id); return "current"; }
+    const decision = decide(phone, before);
+    if (decision === "busy") return decision;
+    if (decision !== "install") { failures.delete(phone.id); return decision; }
     if (!runnerIdle(before)) return "busy";
     const android = await androidIdleMs(phone).catch(() => null);
     if (android !== null && android < RUNNER_UPDATE.quietMs) return "busy";
     let result: Result;
     try {
       result = await withUserLease(phone.userId, async () => {
-        // A start, a stop, or a user action may have come while we checked.
-        if (!(await stillReady(phone))) return "busy";
-        const fresh = (await database.execute({ sql: "SELECT last_activity_at FROM phones WHERE id = ?", args: [phone.id] })).rows[0];
-        if (!quiet({ ...phone, lastActivityAt: fresh?.last_activity_at == null ? null : String(fresh.last_activity_at) }, clock())) return "busy";
-        log(`[runner-update] ${phone.id}: runner ${before.version ?? "?"} -> ${version}`);
-        const setup = await install(phone);
+        // A start, a stop, a viewer or another update may have come while we checked: decide again from the start.
+        // Not runnerIdle(): the Android check above was a request, so idle_ms starts again from 0.
+        const saved = await reread(phone);
+        if (!saved || !quiet(saved, clock())) return "busy";
+        const latest = await health(saved).catch(() => null);
+        if (!latest || runnerInUse(latest)) return "busy";
+        const again = decide(saved, latest);
+        if (again !== "install") return again;
+        log(`[runner-update] ${phone.id}: runner ${latest.version ?? "?"} -> ${version}`);
+        const setup = await install(saved as KnownPhone);
         if (setup.state === "failed") return fail(phone, "setup failed");
         const until = clock() + RUNNER_UPDATE.confirmMs;
         for (;;) {
-          if (runnerCurrent(await health(phone).catch(() => null), version, scripts(phone), keyFingerprint(phone.codespaceName))) {
+          const answer = await health(saved).catch(() => null);
+          const result = answer && decide(saved, answer);
+          if (result === "current" || result === "newer") {
             failures.delete(phone.id);
-            await record(phone, version);
-            log(`[runner-update] ${phone.id}: runner ${version} answers; Android kept running`);
-            return "updated";
+            await record(phone, answer?.version);
+            log(`[runner-update] ${phone.id}: runner ${answer?.version} answers; Android kept running`);
+            return result === "newer" ? "newer" : "updated";
           }
           if (clock() >= until) return fail(phone, "new runner did not answer");
           await pause(RUNNER_UPDATE.confirmPauseMs);
