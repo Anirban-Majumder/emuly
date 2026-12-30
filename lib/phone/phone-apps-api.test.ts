@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { addAgentHelp } from "../agent-help.ts";
 import { createPhoneAppsApi } from "./phone-apps-api.ts";
 
+type Deps = Parameters<typeof createPhoneAppsApi>[0];
+/** The feature check has its own tests (phone-actions.test.ts). Here the phone can do everything. */
+const createApi = (deps: Omit<Deps, "check">) => createPhoneAppsApi({ check: async () => ({}), ...deps });
+
 const request = (method: string, body?: string, origin = "https://emuly.test") => new Request("https://emuly.test/v1/phones/one/apps", {
   method, headers: { origin, "content-type": "application/json" }, ...(body ? { body } : {}),
 });
@@ -10,7 +14,7 @@ test("Apps rejects unauthenticated, foreign-owner, stopped, cross-origin and ori
   const expected: Record<string, number> = { anonymous: 401, foreign: 404, stopped: 409, "cross-site": 403, "no-origin": 403 };
   for (const scenario of Object.keys(expected)) {
     let reached = false;
-    const api = createPhoneAppsApi({ user: async () => scenario === "anonymous" ? null : { id: 1, ...(scenario === "no-origin" ? { authKind: "session" as const } : {}) },
+    const api = createApi({ user: async () => scenario === "anonymous" ? null : { id: 1, ...(scenario === "no-origin" ? { authKind: "session" as const } : {}) },
       phone: () => scenario === "foreign" ? undefined : { state: scenario === "stopped" ? "stopped" : "running", android_state: "ready" },
       runner: async () => { reached = true; return Response.json({}); } });
     const input = scenario === "no-origin"
@@ -23,7 +27,7 @@ test("Apps rejects unauthenticated, foreign-owner, stopped, cross-origin and ori
 });
 test("a wrong path gets a 404 on a stopped phone too, never a phone_not_ready that says start", async () => {
   // Seen live: POST /v1/phones/<id>/tap on a stopped phone told the agent to start a codespace.
-  const api = createPhoneAppsApi({ user: async () => ({ id: 1 }), phone: () => ({ state: "stopped", android_state: "idle" }),
+  const api = createApi({ user: async () => ({ id: 1 }), phone: () => ({ state: "stopped", android_state: "idle" }),
     runner: async () => Response.json({}) });
   const wrong = await api(request("POST", "{}"), "one", ["tap"]);
   assert.equal(wrong.status, 404);
@@ -34,7 +38,7 @@ test("a wrong path gets a 404 on a stopped phone too, never a phone_not_ready th
 });
 test("Apps rejects oversized streaming chunks even without Content-Length", async () => {
   let reached = false;
-  const api = createPhoneAppsApi({ user: async () => ({ id: 8 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 8 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => { reached = true; return Response.json({}); } });
   const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); controller.close(); } });
   const input = new Request("https://emuly.test/upload", { method: "PUT", headers: { origin: "https://emuly.test", "content-type": "application/octet-stream", "x-upload-offset": "0", "x-chunk-sha256": "0".repeat(64) }, body, duplex: "half" } as RequestInit);
@@ -43,7 +47,7 @@ test("Apps rejects oversized streaming chunks even without Content-Length", asyn
 });
 test("Apps preserves runner conflicts and missing-operation errors and keeps responses private", async () => {
   for (const status of [409, 404]) {
-  const api = createPhoneAppsApi({ user: async () => ({ id: 9 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 9 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => Response.json({ error: "Operation error", errorCode: status === 409 ? "offset_conflict" : "not_found" }, { status }) });
   const response = await api(request("POST"), "one", ["app-installs", "11111111-1111-1111-1111-111111111111", "complete"]);
   assert.equal(response.status, status); assert.equal((await response.json()).error, status === 409 ? "offset_conflict" : "not_found");
@@ -64,7 +68,7 @@ test("Apps validates success responses without changing valid records or status 
     { route: ["apps", "open"], method: "POST", payload: { ok: true }, status: 200 },
   ];
   for (const scenario of scenarios) {
-    const api = createPhoneAppsApi({ user: async () => ({ id: 51 }), phone: () => ({ state: "running", android_state: "ready" }),
+    const api = createApi({ user: async () => ({ id: 51 }), phone: () => ({ state: "running", android_state: "ready" }),
       runner: async () => Response.json(scenario.payload) });
     const body = scenario.route.join("/") === "apps/open" ? { packageId: "com.example.app" }
       : { source: "upload", key: "11111111-1111-4111-8111-111111111111", filename: "app.apk", totalBytes: 10 };
@@ -83,7 +87,7 @@ test("Apps returns safe 502 errors for malformed runner successes, errors, and J
     { route: ["apps"], body: "sensitive non-JSON detail", status: 200 },
   ];
   for (const scenario of scenarios) {
-    const api = createPhoneAppsApi({ user: async () => ({ id: 52 }), phone: () => ({ state: "running", android_state: "ready" }),
+    const api = createApi({ user: async () => ({ id: 52 }), phone: () => ({ state: "running", android_state: "ready" }),
       runner: async () => new Response(scenario.body, { status: scenario.status }) });
     const response = await api(request("GET"), "one", scenario.route);
     assert.equal(response.status, 502);
@@ -95,7 +99,7 @@ test("Apps returns safe 502 errors for malformed runner successes, errors, and J
 test("Apps gives an account admission back when the runner never accepts the operation", async () => {
   const calls: string[] = [];
   const key = "11111111-1111-4111-8111-111111111111";
-  const api = createPhoneAppsApi({ user: async () => ({ id: 61 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 61 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => { throw new Error("tunnel closed"); },
     sharedAdmission: { current: async () => undefined,
       claim: async () => { calls.push("claim"); return true; },
@@ -107,7 +111,7 @@ test("Apps gives an account admission back when the runner never accepts the ope
 
 test("Apps checks update and launch acknowledgements before reporting success", async () => {
   for (const valid of [true, false]) {
-    const api = createPhoneAppsApi({ user: async () => ({ id: 53 }), phone: () => ({ state: "running", android_state: "ready" }),
+    const api = createApi({ user: async () => ({ id: 53 }), phone: () => ({ state: "running", android_state: "ready" }),
       runner: async () => Response.json({ ok: valid ? true : "true" }), upgrade: async () => ({ status: valid ? "working" : "unknown" }) });
     const open = await api(request("POST", JSON.stringify({ packageId: "com.example.app" })), "one", ["apps", "open"]);
     const update = await api(request("POST"), "one", ["apps", "update"]);
@@ -120,7 +124,7 @@ test("File fetch: bad input stops at Emuly; good input reaches the runner withou
   const sent: { path: string; json?: Record<string, unknown> }[] = [];
   const job = { id: "11111111-1111-4111-8111-111111111111", url_host: "files.example", dest: "/sdcard/Download/a.json", stage: "downloading",
     bytes_received: 0, total_bytes: null, created_at: "2026-11-20T00:00:00Z", updated_at: "2026-11-20T00:00:00Z", can_cancel: true, extra: "dropped" };
-  const api = createPhoneAppsApi({ user: async () => ({ id: 3 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 3 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async (_user, _id, path, options) => { sent.push({ path, json: options.json }); return Response.json(job); } });
   const key = "22222222-2222-4222-8222-222222222222";
   for (const bad of [{ key, url: "http://files.example/a", dest: "/sdcard/a" }, { key, url: "https://files.example/a", dest: "/system/a" },
@@ -143,7 +147,7 @@ test("an agent's file fetch writes an activity row with its note and the host on
   const job = { id: "11111111-1111-4111-8111-111111111111", url_host: "files.example", dest: "/sdcard/Download/a.json", stage: "downloading",
     bytes_received: 0, total_bytes: null, created_at: "2026-11-20T00:00:00Z", updated_at: "2026-11-20T00:00:00Z", can_cancel: true };
   const key = "22222222-2222-4222-8222-222222222222";
-  const api = createPhoneAppsApi({ user: async () => ({ id: 3, authKind: "agent", agentKeyId: 5 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 3, authKind: "agent", agentKeyId: 5 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => Response.json(job), action: call => { acted.push(call); } });
   const input = new Request("https://emuly.test/v1/phones/one/file-fetches", { method: "POST",
     headers: { "content-type": "application/json", "x-emuly-note": "Get the test JSON" },
@@ -158,7 +162,7 @@ test("Apps gives a direct chunk ticket only to a signed-in browser upload, and a
     stage: "uploading", bytesReceived: 0, totalBytes: 10, canCancel: true };
   const ticket = { url: "https://cs-a-8791.app.github.dev", ticket: "t.s", exp: 1 };
   const asked: { origin: string; operationId: string; codespaceName: string }[] = [];
-  const make = (authKind?: "agent", payload: Record<string, unknown> = operation) => createPhoneAppsApi({ user: async () => ({ id: 3, ...(authKind ? { authKind } : {}) }),
+  const make = (authKind?: "agent", payload: Record<string, unknown> = operation) => createApi({ user: async () => ({ id: 3, ...(authKind ? { authKind } : {}) }),
     phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs-a", android_started_at: "boot-1" }),
     runner: async () => Response.json(payload),
     direct: async input => { asked.push(input); return ticket; } });
@@ -187,7 +191,7 @@ test("Apps gives an agent key (the CLI) a direct chunk ticket bound to no origin
     stage: "uploading", bytesReceived: 0, totalBytes: 10, canCancel: true };
   const ticket = { url: "https://cs-a-8791.app.github.dev", ticket: "t.s", exp: 1 };
   const asked: { origin: string }[] = [];
-  const api = createPhoneAppsApi({ user: async () => ({ id: 3, authKind: "agent" }),
+  const api = createApi({ user: async () => ({ id: 3, authKind: "agent" }),
     phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs-a" }),
     runner: async () => Response.json(operation), direct: async input => { asked.push(input); return ticket; } });
   const body = JSON.stringify({ source: "upload", key: "22222222-2222-4222-8222-222222222222", filename: "app.apk", totalBytes: 10 });
@@ -203,7 +207,7 @@ test("Apps gives an agent key (the CLI) a direct chunk ticket bound to no origin
 });
 
 test("Apps input errors name the field the agent must fix", async () => {
-  const api = createPhoneAppsApi({ user: async () => ({ id: 1, authKind: "agent" }),
+  const api = createApi({ user: async () => ({ id: 1, authKind: "agent" }),
     phone: () => ({ state: "running", android_state: "ready" }), runner: async () => Response.json({ ok: true }) });
   const cases: [string[], unknown, string][] = [
     [["apps", "open"], { packageId: "nope" }, "packageId"],
@@ -228,7 +232,7 @@ function relayApi({ left, ticket = false, authKind = "agent" as "agent" | "sessi
   const calls: string[] = []; const added: number[] = []; const logs: string[] = []; const metas: Record<string, unknown>[] = [];
   const routes: unknown[] = [], late: unknown[] = [];
   const allowance = { used: 500 * MB - left, limit: 500 * MB, left, resetsAt: "2026-12-14T00:00:00.000Z" };
-  const api = createPhoneAppsApi({ user: async () => ({ id: 7, authKind, agentKeyId: 1 }),
+  const api = createApi({ user: async () => ({ id: 7, authKind, agentKeyId: 1 }),
     phone: () => ({ state: "running", android_state: "ready", codespace_name: "cs" }),
     runner: async (_user, _id, path, options) => {
       calls.push(`${options.method} ${path}`);
@@ -249,7 +253,7 @@ const chunk = (size: number) => new Request(`https://emuly.test/v1/phones/one/ap
 
 test("an uppercase UUID key (uuidgen on macOS) reaches the runner in lowercase", async () => {
   const keys: unknown[] = [];
-  const api = createPhoneAppsApi({ user: async () => ({ id: 71 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 71 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async (_user, _id, _path, options) => { keys.push(options.json?.key); return Response.json({ error: "x", errorCode: "operation_active" }, { status: 409 }); } });
   const key = "6F1C2D1E-8A7B-4C4D-9E2F-0A1B2C3D4E5F";
   await api(request("POST", JSON.stringify({ source: "url", key, url: "https://example.com/app.apk" })), "one", ["app-installs"]);
@@ -259,7 +263,7 @@ test("an uppercase UUID key (uuidgen on macOS) reaches the runner in lowercase",
 
 test("uppercase SHA-256 values (Get-FileHash in PowerShell) reach the runner in lowercase", async () => {
   const seen: unknown[] = [];
-  const api = createPhoneAppsApi({ user: async () => ({ id: 74 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 74 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async (_user, _id, _path, options) => { seen.push(options.json?.sha256 ?? options.digest); return Response.json({ error: "x", errorCode: "not_found" }, { status: 404 }); } });
   const key = "11111111-1111-4111-8111-111111111111", sha256 = "AB".repeat(32);
   await api(request("POST", JSON.stringify({ source: "upload", key, filename: "a.apk", totalBytes: 3, sha256 })), "one", ["app-installs"]);
@@ -271,7 +275,7 @@ test("uppercase SHA-256 values (Get-FileHash in PowerShell) reach the runner in 
 
 test("a hash with the backslash that sha256sum adds for a Windows path is accepted", async () => {
   const seen: unknown[] = [];
-  const api = createPhoneAppsApi({ user: async () => ({ id: 76 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 76 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async (_user, _id, _path, options) => { seen.push(options.json?.sha256 ?? options.digest); return Response.json({ error: "x", errorCode: "not_found" }, { status: 404 }); } });
   const key = "11111111-1111-4111-8111-111111111111", sha256 = "ab".repeat(32);
   await api(request("POST", JSON.stringify({ source: "upload", key, filename: "a.apk", totalBytes: 3, sha256: `\\${sha256}` })), "one", ["app-installs"]);
@@ -283,7 +287,7 @@ test("a hash with the backslash that sha256sum adds for a Windows path is accept
 test("a refused or lost create never frees the slot of the install that runs on the phone", async () => {
   const old = "22222222-2222-4222-8222-222222222222", key = "11111111-1111-4111-8111-111111111111";
   let slot: string | undefined = old;
-  const api = createPhoneAppsApi({ user: async () => ({ id: 75 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 75 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => { throw new Error("tunnel closed"); },
     sharedAdmission: { current: async () => slot, claim: async (_user: number, _phone: string, next: string) => { slot = next; return true; },
       release: async (_user: number, _phone: string, done: string) => { if (slot === done) slot = undefined; } } });
@@ -295,7 +299,7 @@ test("a refused or lost create never frees the slot of the install that runs on 
 });
 
 test("the two-install limit tells the agent to check installs on its other phones, not to wait for a phone", async () => {
-  const api = createPhoneAppsApi({ user: async () => ({ id: 73 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 73 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => { assert.fail("a refused install must not reach the runner"); },
     sharedAdmission: { current: async () => undefined, claim: async () => false, release: async () => {} } });
   const reply = await api(request("POST", JSON.stringify({ source: "url", key: "11111111-1111-4111-8111-111111111111", url: "https://example.com/app.apk" })), "one", ["app-installs"]);
@@ -309,7 +313,7 @@ test("the two-install limit tells the agent to check installs on its other phone
 
 test("invalid_input holds an example body for the same source, and the route accepts that example", async () => {
   let reached = 0;
-  const api = createPhoneAppsApi({ user: async () => ({ id: 72 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 72 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async () => { reached++; return Response.json({ error: "x", errorCode: "operation_active" }, { status: 409 }); } });
   const cases: [string[], string, string | undefined][] = [
     [["app-installs"], JSON.stringify({ source: "upload", key: "no" }), "upload"], [["app-installs"], "{}", "url"], [["app-installs"], "not json", "url"],
@@ -511,7 +515,7 @@ test("a ticket from GET ?direct=1 is logged as late only before the first byte",
 
 test("app-installs validates flags before forwarding upload and URL requests", async () => {
   const calls: unknown[] = [];
-  const api = createPhoneAppsApi({ user: async () => ({ id: 1 }), phone: () => ({ state: "running", android_state: "ready" }),
+  const api = createApi({ user: async () => ({ id: 1 }), phone: () => ({ state: "running", android_state: "ready" }),
     runner: async (_, __, ___, options) => { calls.push(options.json); return Response.json({ error: "busy" }, { status: 503 }); } });
   const key = "11111111-1111-4111-8111-111111111111";
   const post = (body: object) => api(request("POST", JSON.stringify(body)), "one", ["app-installs"]);

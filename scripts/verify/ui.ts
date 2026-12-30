@@ -114,6 +114,36 @@ const SCENARIOS: [string, Scenario][] = [
       tab.done();
     } finally { await tab.close(); }
   }],
+  ["apps: a control that the phone cannot serve says why, stays in the tab order and sends nothing", async ({ world, browser }) => {
+    const tab = await open(browser, world, phonePath(RUN.id, "apps"));
+    try {
+      const panel = appsPanel(tab.page);
+      await panel.waitFor({ timeout: 10_000 });
+      await tab.stream();
+      const refused = (error: string, message: string) => ({ error, message });
+      tab.runner.apps = { apps: [{ packageId: "com.example.app", versionCode: null, launchable: true }], fetchedAt: new Date().toISOString(),
+        unavailable: { apk_upload: refused("unsupported_action", "Uploading an APK is not available on this phone."), open: refused("runner_update_required", "not shown") } };
+      const posts: string[] = [];
+      tab.page.on("request", request => { if (request.method() !== "GET" && request.url().includes("/v1/phones/")) posts.push(new URL(request.url()).pathname); });
+      await panel.getByRole("button", { name: "Refresh apps" }).click();
+      const controls: [string, string][] = [["Choose APK", "Uploading an APK is not available on this phone."], ["Open", "Update this phone to open apps."]];
+      for (const [name, reason] of controls) {
+        const button = panel.getByRole("button", { name, exact: true }).and(tab.page.locator("[aria-disabled=true]"));
+        await button.waitFor({ timeout: 5000 });
+        const described = await button.evaluate(element => document.getElementById(element.getAttribute("aria-describedby") ?? "")?.textContent);
+        check(described === reason, `${name}: the reason is "${described}"`);
+        await button.focus();
+        check(await button.evaluate(element => element === document.activeElement), `${name} cannot get the keyboard focus`);
+        await tab.page.keyboard.press("Enter");
+      }
+      await sleep(300);
+      check(posts.length === 0, `sent ${posts.join(", ")}`);
+      check(await panel.getByRole("button", { name: "Check update" }).isVisible(), "no way to update the phone");
+      check(await panel.getByRole("textbox", { name: "APK link" }).getAttribute("aria-disabled") === null, "the link install works on this phone, but is refused");
+      await tab.page.screenshot({ path: shot("apps-refused") });
+      tab.done();
+    } finally { await tab.close(); }
+  }],
   ["install: upload to App installed, then failed, then cancelled, with no page render", async ({ world, sim, browser }) => {
     const tab = await open(browser, world, phonePath(RUN.id, "apps"));
     try {
@@ -638,7 +668,7 @@ async function insertAction(database: Client, args = ["shell", "input", "keyeven
 // ---------------------------------------------------------------- the browser
 
 /** The fake runner of one tab. links and proxy reads are counted; `delayMs` holds their replies, `peak` is the most at once. */
-type FakeRunner = { operations: unknown[]; installReads: number; linkReads: number; proxyReads: number; links: unknown[];
+type FakeRunner = { /** The reply of GET /apps. */ apps: object; operations: unknown[]; installReads: number; linkReads: number; proxyReads: number; links: unknown[];
   delayMs: number; inFlight: number; peak: number };
 type Tab = { page: Page; context: BrowserContext; runner: FakeRunner;
   renders(): number; navigations(): number; navigated(): string; stream(): Promise<void>;
@@ -654,7 +684,7 @@ async function open(browser: Browser, world: World, path: string,
   const context = await browser.newContext({ viewport });
   const host = new URL(world.base).hostname;
   await context.addCookies([{ name: "emuly_session", value: world.session, domain: host, path: "/", httpOnly: true, sameSite: "Lax" }]);
-  const runner: FakeRunner = { operations: [], installReads: 0, linkReads: 0, proxyReads: 0, links: [], delayMs: 0, inFlight: 0, peak: 0 };
+  const runner: FakeRunner = { apps: { apps: [] }, operations: [], installReads: 0, linkReads: 0, proxyReads: 0, links: [], delayMs: 0, inFlight: 0, peak: 0 };
   await context.route(/\/v1\/phones\/[^/]+\/(apps|app-installs|links|proxy)(\?|$)/, async route => {
     const name = /\/(apps|app-installs|links|proxy)(\?|$)/.exec(route.request().url())![1];
     if (name === "app-installs") runner.installReads++;
@@ -666,7 +696,7 @@ async function open(browser: Browser, world: World, path: string,
       await sleep(runner.delayMs);
       runner.inFlight--;
     }
-    const body = { apps: { apps: [] }, "app-installs": { operations: runner.operations }, links: { links: runner.links },
+    const body = { apps: runner.apps, "app-installs": { operations: runner.operations }, links: { links: runner.links },
       proxy: { mode: "direct", port: null, lock: false, laptop_connected: null, udp: "open" } }[name!];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });

@@ -52,20 +52,20 @@ function setup(answer: () => Response, { authKind = "agent" as "agent" | "sessio
   return { call, count, state };
 }
 
-/** One row for each action: a call that uses it, and the capability that this call must not run without. */
-const ROWS: [PhoneAction, Call, string][] = [
-  ["list", ["GET", "apps"], "appsInventory"],
-  ["open", ["POST", "apps/open", open], "appLaunch"],
-  ["restart", ["POST", "apps/open", { ...open, restart: true }], "appReset"],
-  ["clear_data", ["POST", "apps/open", { ...open, clear_data: true }], "appReset"],
-  ["url_install", ["POST", "app-installs", link], "urlInstall"],
-  ["apk_upload", ["POST", "app-installs?direct=1", upload], "apkUpload"],
-  ["apk_upload", ["PUT", `app-installs/${ID}/content`], "apkUpload"],
-  ["apk_upload", ["POST", `app-installs/${ID}/complete`], "apkUpload"],
-  ["install_flags", ["POST", "app-installs", { ...link, grantPermissions: true }], "apkInstallFlags"],
-  ["install_flags", ["POST", "app-installs?direct=1", { ...upload, abi: "x86_64" }], "apkInstallFlags"],
-  ["file_fetch", ["POST", "file-fetches", { url: "https://example.com/a", dest: "/sdcard/a" }], "fileFetch"],
-  ["file_fetch", ["GET", "file-fetches"], "fileFetch"],
+/** One row for each action: a call that uses it, the capability that belongs to the action, and all that the call needs. */
+const ROWS: [PhoneAction, Call, string, string[]][] = [
+  ["list", ["GET", "apps"], "appsInventory", ["appsInventory"]],
+  ["open", ["POST", "apps/open", open], "appLaunch", ["appLaunch"]],
+  ["restart", ["POST", "apps/open", { ...open, restart: true }], "appReset", ["appLaunch", "appReset"]],
+  ["clear_data", ["POST", "apps/open", { ...open, clear_data: true }], "appReset", ["appLaunch", "appReset"]],
+  ["url_install", ["POST", "app-installs", link], "urlInstall", ["urlInstall"]],
+  ["apk_upload", ["POST", "app-installs?direct=1", upload], "apkUpload", ["apkUpload"]],
+  ["apk_upload", ["PUT", `app-installs/${ID}/content`], "apkUpload", ["apkUpload"]],
+  ["apk_upload", ["POST", `app-installs/${ID}/complete`], "apkUpload", ["apkUpload"]],
+  ["install_flags", ["POST", "app-installs", { ...link, grantPermissions: true }], "apkInstallFlags", ["urlInstall", "apkInstallFlags"]],
+  ["install_flags", ["POST", "app-installs?direct=1", { ...upload, abi: "x86_64" }], "apkInstallFlags", ["apkUpload", "apkInstallFlags"]],
+  ["file_fetch", ["POST", "file-fetches", { url: "https://example.com/a", dest: "/sdcard/a" }], "fileFetch", ["fileFetch"]],
+  ["file_fetch", ["GET", "file-fetches"], "fileFetch", ["fileFetch"]],
 ];
 const NOTHING = { runner: 0, tickets: 0, claims: 0, releases: 0, quota: 0 };
 
@@ -73,10 +73,8 @@ test("the rows below cover each Apps action in the map", () => {
   assert.deepEqual([...new Set(ROWS.map(row => row[0]))].sort(), Object.keys(PHONE_ACTIONS).filter(name => name !== "live_feed" && name !== "installs").sort());
 });
 
-for (const [action, call, need] of ROWS) {
+for (const [action, call, need, needed] of ROWS) {
   test(`131-A1, A4: ${action} (${call[0]} ${call[1]}) needs ${need} and no other feature's capability`, async () => {
-    const needed: string[] = appsActions(`/${call[1].split("?")[0]}`, call[2]).flatMap(name => [...PHONE_ACTIONS[name].needs]);
-    assert.ok(needed.includes(need));
     const enough = setup(health(needed));
     assert.ok((await enough.call(call)).status < 300, "exactly its own capabilities are enough");
     assert.equal(enough.count.runner, 1);

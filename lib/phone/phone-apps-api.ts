@@ -108,8 +108,8 @@ export function createPhoneAppsApi({ user, phone, runner, check, upgrade, shared
   action?: (call: { userId: number; phoneId: string; agentKeyId: number; label: string; command: string; note: string | null }) => void | Promise<void>;
   phone: (userId: number, id: string) => Phone | undefined | Promise<Phone | undefined>;
   runner: (userId: number, id: string, path: AppsPath, options: AppsRequest) => Promise<Response>;
-  /** The feature check (apps-runner-gate.ts). It runs nothing on the phone. */
-  check?: (userId: number, id: string, path: AppsPath, options: AppsRequest, caller: AppsCaller) => Promise<{ refused?: FormattedPhoneError; unavailable?: UnavailableControls }>;
+  /** The feature check (apps-runner-gate.ts). It runs nothing on the phone. Required: without it, a refused install takes the slot of the one that runs. */
+  check: (userId: number, id: string, path: AppsPath, options: AppsRequest, caller: AppsCaller) => Promise<{ refused?: FormattedPhoneError; unavailable?: UnavailableControls }>;
   upgrade?: (userId: number, id: string) => Promise<{ status: string }>;
   sharedAdmission?: ReturnType<typeof sharedAppAdmission>;
   /**
@@ -239,8 +239,8 @@ export function createPhoneAppsApi({ user, phone, runner, check, upgrade, shared
       }
       // Before the claim and before the chunk is read: a refused request must change nothing, and must not touch the
       // slot of an install that runs.
-      const { refused, unavailable } = await check?.(identity.id, id, `/${route}` as AppsPath, options,
-        { agent: identity.authKind === "agent", panel: route === "apps" && identity.authKind !== "agent" }) ?? {};
+      const { refused, unavailable } = await check(identity.id, id, `/${route}` as AppsPath, options,
+        { agent: identity.authKind === "agent", panel: route === "apps" && identity.authKind !== "agent" });
       const controls = unavailable ? { unavailable } : {};
       if (refused) return Response.json({ ...refused.body, ...controls }, { status: refused.status, headers });
       if (request.method === "PUT") {
