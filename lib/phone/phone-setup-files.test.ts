@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { PHONE_IMAGES } from "../shared/phone-images.ts";
+import { createDiagnostics } from "../diagnostics/diagnostics.ts";
 import { setupScript } from "./phone-setup.ts";
 import { createScriptsCache, filesVersion, readSetupFiles, scriptsVersion, SETUP_FILES, setupFiles, type PhoneConfiguration } from "./phone-setup-files.ts";
 
@@ -85,7 +86,10 @@ for (const configuration of CONFIGURATIONS) test(`${configuration}: setup hashes
   assert.deepEqual(files.slice(list.length).map(([file]) => file), ["runner/ws.cjs", "runner/ws.LICENSE", "device.env", "run.sh"]);
   assert.equal(hash, filesVersion(files.slice(0, list.length)));
   assert.equal(hash, scriptsVersion(configuration), "the wake check and the updater expect the uploaded hash");
-  assert.equal(uploadOf(setupScript(7, "pixel_9", "direct-key", "events-file", "a".repeat(64), playStore)).hash, hash);
+  const operation = "0123456789abcdef".repeat(2);
+  const other = createDiagnostics({} as never).scope(operation, () => setupScript(7, "pixel_9", "direct-key", "events-file", "a".repeat(64), playStore));
+  assert.ok(other.includes(operation));
+  assert.equal(uploadOf(other).hash, hash);
 });
 
 /** Two lists that share one file, in a temporary phone folder. */

@@ -1,3 +1,4 @@
+import { SETUP_NEWER_FILES_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL } from "./phone-lifecycle.ts";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
 import { pathToFileURL } from "node:url";
 import { createClient } from "../data/async-database.ts";
@@ -1178,8 +1179,7 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
   const seen: unknown[] = [];
   const setup = Object.assign(async (_user: number, _name: string, choices: unknown) => {
     seen.push(["setup", choices]);
-    if (choices) throw new Error("apt failed");
-    return { state: "working" as const, reason: "unknown_choices" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
+    return { ...(choices ? { state: "failed" as const, reason: "newer_files" as const } : { state: "working" as const, reason: "unknown_choices" as const }), cursor: 0, progress: [], freshness: "unavailable" as const };
   }, { quickCheck: async (_user: number, _name: string, choices: unknown) => { seen.push(["check", choices]); return false; } });
   const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context), setup });
   const start = async (preset: string, playStore: number, minutesAgo = 0) => {
@@ -1196,6 +1196,7 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
     f.add("phone-aaaa");
     const saved = { preset: "pixel_9", playStore: true };
     assert.deepEqual(await start("pixel_9", 1), [["check", saved], ["setup", saved]]);
+    assert.equal(phone().state_detail, SETUP_NEWER_FILES_DETAIL);
 
     assert.deepEqual(await start("pixel_12", 0), [["check", null], ["setup", null]], "one try, not a chain of them");
     assert.equal(phone().state, "booting");
@@ -1205,9 +1206,9 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
 
     await start("pixel_12", 0, 31);
     assert.equal(phone().state, "error");
-    assert.match(String(phone().state_detail), /does not know this phone's settings.*installed nothing.*after Emuly is updated/);
-    assert.match(String(f.database.prepare("SELECT message FROM events WHERE phone_id = 'phone-aaaa' AND message LIKE '%settings%'").get()!.message),
-      /does not know this phone's settings.*stopped the codespace/, "the log keeps the reason after the next sync");
+    assert.equal(phone().state_detail, SETUP_UNKNOWN_CHOICES_DETAIL);
+    const logged = f.database.prepare("SELECT message FROM events WHERE phone_id = 'phone-aaaa'").all().map(row => row.message);
+    assert.ok(logged.includes(`${SETUP_UNKNOWN_CHOICES_DETAIL} Emuly stopped the codespace.`), "the log keeps the reason after the next sync");
   } finally { await f.close(); }
 });
 

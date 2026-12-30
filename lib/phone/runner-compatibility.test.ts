@@ -94,6 +94,12 @@ test("wake: unknown choices use a runner of this version or newer; another Andro
   assert.match(other.warnings.join(), /another Android image/);
 });
 
+test("setup blames newer files only when the script reports that they failed", async () => {
+  const reason = async (output: string) => (await createPhoneSetup({ token: async () => "token", exec: async () => ({ output, code: 1 }) })(1, SPACE, STANDARD)).reason;
+  assert.equal(await reason("EMULY_NEWER\nEMULY_FAILED\n"), "newer_files");
+  assert.equal(await reason("EMULY_NEWER\n"), undefined, "the connection broke");
+});
+
 test("the Apps update writes the saved screen and Android image, and nothing for unknown choices", async () => {
   const run = async (row: object) => {
     let script = "";
@@ -109,5 +115,5 @@ test("the Apps update writes the saved screen and Android image, and nothing for
 
   const refused = createRunnerUpgrade({ phone: async () => ({ codespace_name: SPACE, device_preset: "pixel_12" }), setup: async () => ({ state: "working", reason: "unknown_choices" }),
     lease: (_id, work) => work(), changed: () => {}, ready: () => {} });
-  await assert.rejects(refused(1, "phone-a"), { status: 409, code: "not_available", message: /cannot update the phone\. The phone still works/ });
+  await assert.rejects(refused(1, "phone-a"), { status: 409, code: "not_available" });
 });

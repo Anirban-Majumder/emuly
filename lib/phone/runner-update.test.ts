@@ -234,9 +234,9 @@ test("one health update keeps runner changes independent of disk freshness", asy
 });
 
 /** One pass over phones that differ only in their row and their /health. `on` runs when the updater reads the Android idle time. */
-async function onePass(phones: { id: string; row?: string; health?: RunnerHealth; after?: RunnerHealth }[], { version = 17, on = async (_client: ReturnType<typeof createClient>) => {} } = {}) {
+async function onePass(phones: { id: string; row?: string; health?: RunnerHealth; after?: RunnerHealth }[], { version = 17, on = async (_client: ReturnType<typeof createClient>) => {}, key = undefined as string | undefined } = {}) {
   const client = await database([]);
-  const installs: string[] = []; const probes: string[] = []; const logs: string[] = [];
+  const installs: string[] = []; const chosen: unknown[] = []; const probes: string[] = []; const logs: string[] = [];
   let now = NOW;
   for (const [i, { id, row }] of phones.entries()) {
     // One user each: a user's phones wait for each other's lease.
@@ -255,10 +255,10 @@ async function onePass(phones: { id: string; row?: string; health?: RunnerHealth
       return { ok: true, version: 16, scripts: "old", ...health, busy: { ...quietBusy, ...(probes.includes(phone.id) ? { idle_ms: 5 } : {}), ...health?.busy } };
     },
     androidIdleMs: async phone => { probes.push(phone.id); await on(client); return null; },
-    install: async phone => { installs.push(phone.id); return { state: "ready" }; },
-    withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work),
+    install: async phone => { installs.push(phone.id); chosen.push(phone.choices); return { state: "ready" }; },
+    withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work), keyFingerprint: () => key,
   });
-  return { results: Object.fromEntries(await updater.pass()), installs, probes, logs, client, again: async () => Object.fromEntries(await updater.pass()) };
+  return { results: Object.fromEntries(await updater.pass()), installs, chosen, probes, logs, client, again: async () => Object.fromEntries(await updater.pass()) };
 }
 
 test("one pass installs only on the outdated phone: not on a current, newer, busy, unknown or conflicting one", async () => {
@@ -298,6 +298,22 @@ test("a stop, a use or an unknown choice that comes during the check wins over t
   const { results, installs, client } = await onePass([phone], { on: async () => { phone.health = { busy: { viewers: 1 } }; } });
   assert.deepEqual([results, installs], [{ p1: "busy" }, []], "a viewer opened");
   client.close();
+  const other = { id: "p1", health: {} as RunnerHealth };
+  const newer = await onePass([other], { on: async () => { other.health = { version: 18 }; } });
+  assert.deepEqual([newer.results, newer.installs], [{ p1: "newer" }, []], "another server installed a newer runner");
+  newer.client.close();
+});
+
+test("the install gets the saved choices of that moment, and an old key alone is a reason to install", async () => {
+  const changed = await onePass([{ id: "p1" }], { on: async db => { await db.execute("UPDATE phones SET device_preset = 'pixel_9', play_store = 1"); } });
+  assert.deepEqual([changed.results, changed.chosen], [{ p1: "updated" }, [{ preset: "pixel_9", playStore: true }]]);
+  changed.client.close();
+  const current = { ok: true, version: 17, scripts: "standard" };
+  for (const [key, result] of [["old", "updated"], ["new", "current"]] as const) {
+    const { results, client } = await onePass([{ id: "p1", health: { ...current, key }, after: { ...current, key: "new" } }], { key: "new" });
+    assert.equal(results.p1, result, `${key} key`);
+    client.close();
+  }
 });
 
 test("the confirmation uses the same rules: another image or stale scripts is not updated, a newer runner stays", async () => {

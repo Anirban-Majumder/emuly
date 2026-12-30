@@ -98,6 +98,15 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     }
   });
 
+  test("a newer setup that finishes while this server waits for it is kept too", { timeout: 20_000 }, async t => {
+    const { phone, setup, files } = await installed(t, NEWER, false);
+    phone.remove("emuly/.setup-done");
+    phone.write("emuly/run.sh", "/usr/bin/sleep 0.5; touch .setup-done\n");
+    await phone.launch();
+    const { state, reason } = await setup(1, SPACE, STANDARD);
+    assert.deepEqual([state, reason, files()], ["failed", "newer_files", kept], "its runner never answers here");
+  });
+
   test("a newer setup that stopped half way does not count: this server installs its own files", { timeout: 20_000 }, async t => {
     const { phone, start, files, runner } = await installed(t, NEWER, false);
     phone.remove("emuly/.setup-done");

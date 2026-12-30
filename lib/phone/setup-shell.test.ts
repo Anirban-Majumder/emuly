@@ -59,6 +59,7 @@ suite("setup shell scripts", onLinux, () => {
       phone.hold("runner");
       phone.write("asks");
       await phone.autostart();
+      assert.ok(phone.hasOwnSession(), "run.sh lives on after postStartCommand");
       await phone.autostart();
       const check = phone.check();
       // More asks than before the wait loop, so the check now waits for the run.sh of autostart.
@@ -97,6 +98,7 @@ suite("setup shell scripts", onLinux, () => {
     await phone.autostart();
     await phone.waitForFile("old-started");
     assert.equal(await phone.check(FAILING), "FAILED");
+    assert.match(phone.read("kills"), /^-f node runner\/runner\.mjs$/m, "the old runner was stopped");
 
     phone.write("android-booted");
     await phone.waitForFile("emuly/.failed");
@@ -111,6 +113,11 @@ suite("setup shell scripts", onLinux, () => {
     await phone.waitForFile("emuly/.failed");
     assert.equal(await phone.check(), "FAILED");
     assert.equal(await phone.check(), "READY");
+  });
+
+  test("a setup that dies without a word is a failure in the same check, not working", { timeout }, async t => {
+    const phone = setupHome(t);
+    assert.equal(await phone.ask({ "run.sh": "/usr/bin/sleep 0.5\n" }), "FAILED");
   });
 
   test("a check during a running setup does not start a second one", { timeout }, async t => {

@@ -49,7 +49,8 @@ const COMMANDS: Record<string, string> = {
   curl: `case "$*" in *http://127.0.0.1:${PORTS.RUNNER}/health*) ;; *) echo "curl $*" >> "$HOME/calls"; exit 7 ;; esac
 mapfile -d '' -t caller < "/proc/$PPID/cmdline"; echo "\${caller[*]}" >> "$HOME/asks"
 cat "$HOME/health" 2>/dev/null || exit 7`,
-  pkill: `rm -f "$HOME/health"`,
+  // Only this command line stops the runner. `kills` gets each call.
+  pkill: `echo "$*" >> "$HOME/kills"; [ "$*" != "-f node runner/runner.mjs" ] || rm -f "$HOME/health"`,
   // The setup script kills each process that ss shows, so it must never see the real ones of this computer.
   ss: "",
   sudo: `echo "sudo $*" >> "$HOME/calls"; exit 1`,
@@ -96,7 +97,7 @@ function remove(home: string) {
 }
 // t.after() does not run when the whole test run is stopped.
 process.on("exit", () => homes.forEach(remove));
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => process.exit(1));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => process.exit(1));
 
 async function waitFor(what: string, done: () => boolean) {
   for (const end = Date.now() + 10_000; !done();) {
@@ -159,6 +160,13 @@ export function setupHome(t: TestContext, configuration: PhoneConfiguration = "s
 
   return {
     write, read, shell, stop,
+    /** One server check with no second question. */
+    ask: (files: Record<string, string> = {}) => ask(files),
+    /** GitHub ends every process of postStartCommand's session when autostart.sh exits, so run.sh needs its own session. */
+    hasOwnSession: () => {
+      const pid = read("emuly/.pid").trim();
+      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.split(" ")[3] === pid;
+    },
     remove: (file: string) => rmSync(join(home, file)),
     hold, release, check,
     exists: (file: string) => existsSync(join(home, file)),
