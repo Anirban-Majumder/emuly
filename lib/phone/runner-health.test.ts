@@ -1,11 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { bootFailure, createDeviceState, DEVICE_FAILURES } from "../../phone/runner/device-state.mjs";
 import { CAPABILITIES, healthReply, installedImage } from "../../phone/runner/health.mjs";
+import { setupScript } from "./phone-setup.ts";
 import { hostFields, runnerCurrent, runnerIdle, runnerNewer } from "./runner-update.ts";
 import { createRunnerCapabilities } from "./runner-capabilities.ts";
 
@@ -186,9 +185,8 @@ test("a caller without a key gets only numbers, booleans and known words", () =>
   }
 });
 
-// The real script text of setupScript, in a child as phone-setup.test.ts does it (server-only needs a condition).
-const script = execFileSync(process.execPath, ["--conditions=react-server", "--experimental-transform-types", "--no-warnings", "--input-type=module", "--eval",
-  "const { setupScript } = await import(process.argv[1]); process.stdout.write(setupScript());", pathToFileURL(resolve("lib/phone/phone-setup.ts")).href], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+// The real script text of the setup, as the codespace gets it.
+const script = setupScript();
 const part = (name: string) => script.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, "m"))?.[0] ?? assert.fail(name);
 const wanted = { version: Number(script.match(/"version":(\d+)\[/)![1]), scripts: script.match(/"scripts":"([a-f0-9]{16})"/)![1]! };
 /** Runs the script's own version check and reason line on one reply. */
