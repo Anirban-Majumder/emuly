@@ -100,9 +100,9 @@ test("a failure has a fixed reason, and says if Emuly retries", () => {
   const rows: [Parameters<typeof phone>[0], string, "automatic" | "user_action", RegExp][] = [
     [{ ...setupFailed, state_detail: SETUP_FAILURE_DETAIL }, SETUP_FAILURE_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
     [{ ...setupFailed, state_detail: SETUP_NEWER_FILES_DETAIL }, SETUP_NEWER_FILES_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
-    [{ ...setupFailed, state_detail: SETUP_UNKNOWN_CHOICES_DETAIL }, SETUP_UNKNOWN_CHOICES_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
     [{ ...setupFailed, state_detail: secret }, "Phone setup failed.", "automatic", /^Keep waiting with wait_for=ready\./],
     [{ state: "error", state_detail: SETUP_GAVE_UP_DETAIL }, SETUP_GAVE_UP_DETAIL, "user_action", /^POST start/],
+    [{ state: "error", state_detail: SETUP_UNKNOWN_CHOICES_DETAIL }, SETUP_UNKNOWN_CHOICES_DETAIL, "user_action", /^POST start/],
     [{ state: "error", state_detail: SETUP_STUCK_DETAIL }, SETUP_STUCK_DETAIL, "user_action", /^POST start/],
     [{ state: "error", state_detail: secret }, "The phone could not start.", "user_action", /^POST start/],
     [{ state: "error", state_detail: secret, codespace_name: "pending:p1" }, "GitHub did not confirm a codespace for this phone.", "user_action", /^Do not start this phone\. Read it again in a few minutes/],

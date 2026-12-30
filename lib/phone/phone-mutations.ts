@@ -287,7 +287,8 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
             await queries.execute({ sql: "DELETE FROM phone_setup_attempts WHERE phone_id = ? AND attempt_id = ?", args: [id, attemptId] });
             await queries.execute({ sql: "UPDATE phones SET state = 'error', state_detail = ? WHERE user_id = ? AND id = ?", args: [reason ?? giveUp.detail, userId, id] });
             states.record({ from: "booting", to: "error", reason: "error", since: current.last_started_at as string | null });
-            await event(userId, id, "error", giveUp.event, queries);
+            // The next sync clears state_detail, so the activity log keeps the reason.
+            await event(userId, id, "error", reason ? `${reason} Emuly stopped the codespace.` : giveUp.event, queries);
             return "gave_up";
           }
           if (status === "failed") {
@@ -337,7 +338,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         void diagnostics.mark(operationId, "retry_wait", { retryDelayMs: SETUP_RETRY_MS, errorCode: "unknown_failure", outcome: "failed" });
         return false;
       }
-      // Nothing runs that this server could wait for. It asks again at a later sync, so a server that knows the phone gets its turn.
+      // Nothing runs that this server could wait for. It asks again at a later sync. Until then, a server that knows the phone can set it up.
       if (reason) return false;
       const working = (setupWorking.get(id) ?? 0) + 1;
       setupWorking.set(id, working);

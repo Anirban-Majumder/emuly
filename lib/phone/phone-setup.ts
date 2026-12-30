@@ -120,9 +120,11 @@ emuly_reason() {
 }
 # A newer server finished its setup here: use or start its files, never write over them.
 # Without .setup-done that setup stopped half way, so its files do not count.
-installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
-newer=
-if [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ]; then newer=1; echo EMULY_NEWER; fi
+emuly_newer() {
+  installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
+  [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ] && echo EMULY_NEWER
+}
+emuly_newer
 # Each launch writes .pid and a report removes it. So .failed without .pid is old: an earlier run.sh failed after the report.
 [ -f .pid ] || rm -f .failed
 if [ -f .failed ]; then rm -f .failed .pid; echo EMULY_FAILED; exit 1; fi
@@ -145,7 +147,8 @@ emuly_wait() {
   emuly_reason waiting; echo EMULY_WORKING; exit 0
 }
 emuly_wait
-if [ -n "$newer" ]; then
+# Look again: the newer setup may have finished during the wait.
+if emuly_newer; then
   bash scripts/autostart.sh
   emuly_wait final
   # run.sh ended before the wait looked at it. The next try must not report its .failed again.
@@ -284,6 +287,6 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
     if (result.code === 0 && output.includes("EMULY_READY")) return { state: "ready", ...progress };
     if (result.code === 0 && output.includes("EMULY_WORKING")) return { state: "working", ...progress };
     if (result.code === 0 && output.includes("EMULY_UNKNOWN")) return { state: "working", ...progress, reason: "unknown_choices" };
-    return { state: "failed", ...progress, ...(output.includes("EMULY_NEWER") ? { reason: "newer_files" as const } : {}) };
+    return { state: "failed", ...progress, ...(output.includes("EMULY_NEWER") && output.includes("EMULY_FAILED") ? { reason: "newer_files" as const } : {}) };
   }, { collect, quickCheck, readHealth });
 }

@@ -1206,6 +1206,8 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
     await start("pixel_12", 0, 31);
     assert.equal(phone().state, "error");
     assert.match(String(phone().state_detail), /does not know this phone's settings.*installed nothing.*after Emuly is updated/);
+    assert.match(String(f.database.prepare("SELECT message FROM events WHERE phone_id = 'phone-aaaa' AND message LIKE '%settings%'").get()!.message),
+      /does not know this phone's settings.*stopped the codespace/, "the log keeps the reason after the next sync");
   } finally { await f.close(); }
 });
 
