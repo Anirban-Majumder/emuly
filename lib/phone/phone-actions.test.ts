@@ -172,6 +172,19 @@ test("an update by another process reaches the dashboard on the next list, and a
   assert.equal(failed.body.unavailable, undefined);
 });
 
+for (const [status, version, reason] of [
+  ["incomplete", OLD, "outdated"], ["incomplete", null, "outdated"], ["incomplete", RUNNER_VERSION, "unknown"],
+  ["failed", OLD, "unknown"], ["failed", null, "unknown"], ["failed", RUNNER_VERSION, "unknown"],
+  ["ok", OLD, "outdated"], ["ok", null, "outdated"], ["ok", RUNNER_VERSION, "unsupported"],
+] as const) {
+  test(`131-A5: a report "${status}" with ${version === null ? "no" : version === OLD ? "an old" : "a current"} version, without the capability, is ${reason}`, () => {
+    assert.deepEqual(refusalOf({ status, version, capabilities: [] }, ["apk_upload"]), { action: "apk_upload", reason });
+  });
+}
+test("131-A5: no report at all is unknown", () => {
+  assert.deepEqual(refusalOf(null, ["apk_upload"]), { action: "apk_upload", reason: "unknown" });
+});
+
 test("a path with no action cannot run", () => {
   assert.throws(() => appsActions("/new-route"));
   assert.equal(refusalOf({ status: "ok", version: RUNNER_VERSION, capabilities: [] }, ["live_feed"])?.reason, "unsupported");
