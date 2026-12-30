@@ -11,6 +11,8 @@ export const CAPABILITIES_LIMIT = 1000;
 export type RunnerReport = { status: "ok" | "incomplete" | "failed"; version: number | null; capabilities: readonly string[] };
 /** An update can add features to this runner: it is older than this server, or sends no version. */
 export const isOld = ({ version }: RunnerReport) => version === null || version < RUNNER_VERSION;
+const hasAll = (report: RunnerReport, names: readonly string[]) => names.every(name => report.capabilities.includes(name));
+const FAILED: RunnerReport = { status: "failed", version: null, capabilities: [] };
 type Health = (userId: number, id: string) => Promise<Response>;
 
 /** `forgets` counts the calls to forget, so an answer that was on its way during one is not kept. */
@@ -33,19 +35,23 @@ export const sharedCapabilityStore = () => g.__runnerCapabilities ??= createStor
  */
 export function createRunnerCapabilities(health: Health, now: () => number = Date.now, store = createStore()) {
   const { entries } = store;
+  /** Kept from the moment /health was asked. At the limit the oldest entry leaves. */
+  function keep(key: string, report: RunnerReport, asked: number) {
+    entries.delete(key);
+    if (entries.size >= CAPABILITIES_LIMIT) entries.delete(entries.keys().next().value!);
+    entries.set(key, { report, until: asked + CAPABILITIES_TTL_MS });
+  }
   async function report(userId: number, id: string, needs: readonly string[] = [], wants: readonly string[] = []): Promise<RunnerReport> {
     const key = `${userId}:${id}`;
     const hit = entries.get(key);
-    const must = hit && isOld(hit.report) ? [...needs, ...wants] : needs;
-    if (hit && hit.until > now() && must.every(name => hit.report.capabilities.includes(name))) return hit.report;
+    const kept = hit && hit.until > now() && hasAll(hit.report, needs) ? hit.report : undefined;
+    if (kept && (!isOld(kept) || hasAll(kept, wants))) return kept;
     const asked = now(), forgets = store.forgets;
-    const fresh = await readReport(await health(userId, id));
+    const fresh = await health(userId, id).then(readReport).catch(error => { if (kept) return FAILED; throw error; });
+    // Only a wanted name was missing, so the kept report still serves this call.
+    if (kept && fresh.status !== "ok") return kept;
     // A forget for any phone counts. That costs one more /health at most, and needs no list of open requests.
-    if (fresh.status === "ok" && store.forgets === forgets) {
-      entries.delete(key);
-      if (entries.size >= CAPABILITIES_LIMIT) entries.delete(entries.keys().next().value!);
-      entries.set(key, { report: fresh, until: asked + CAPABILITIES_TTL_MS });
-    }
+    if (fresh.status === "ok" && store.forgets === forgets) keep(key, fresh, asked);
     return fresh;
   }
   return {
@@ -56,7 +62,7 @@ export function createRunnerCapabilities(health: Health, now: () => number = Dat
 
 /** /health is external data. An empty list is valid: the runner says that it has no feature. A missing list is not. */
 async function readReport(response: Response): Promise<RunnerReport> {
-  if (!response.ok) return { status: "failed", version: null, capabilities: [] };
+  if (!response.ok) return FAILED;
   const body = await response.json().catch(() => null) as { ok?: unknown; version?: unknown; capabilities?: unknown } | null;
   const version = Number.isSafeInteger(body?.version) ? body!.version as number : null;
   const list = body?.capabilities;

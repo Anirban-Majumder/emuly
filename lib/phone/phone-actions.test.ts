@@ -141,6 +141,18 @@ test("130-A5: the panel gets its controls back at once after another process upd
   assert.equal(count.health, 2);
 });
 
+test("the panel's list still works from the kept report when an old runner does not answer the second question", async () => {
+  const { call, count, state } = setup(health(EVERY.filter(name => name !== "apkUpload"), OLD), { authKind: "session" });
+  await call(["GET", "apps"]);
+  for (const answer of [() => Response.json({}, { status: 502 }), () => { throw new Error("no route"); }]) {
+    state.answer = answer;
+    const reply = await call(["GET", "apps"]);
+    assert.equal(reply.status, 200);
+    assert.ok((reply.body.unavailable as Record<string, unknown>).apk_upload);
+  }
+  assert.equal(count.health, 3);
+});
+
 test("131-A4: login and owner come before the feature check", async () => {
   for (const [options, status] of [[{ signedIn: false }, 401], [{ owned: false }, 404]] as const) {
     const { call, count } = setup(health([]), options);

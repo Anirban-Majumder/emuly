@@ -40,7 +40,7 @@ export function appsActions(path: string, json?: AppsJson): PhoneAction[] {
 
 export const needsOf = (actions: readonly PhoneAction[]): string[] => actions.flatMap(action => [...PHONE_ACTIONS[action].needs]);
 
-export type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason };
+type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason };
 
 /**
  * The first action that this runner cannot do, and why. Undefined: go on. `report` is null when /health gave no answer.
@@ -58,31 +58,50 @@ export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAc
 }
 
 /** `agent`: the caller has an agent key, so it can call the API itself. The dashboard has only its own controls. */
-export type RefusedCall = { id: string; report: RunnerReport | null; actions: readonly PhoneAction[]; json?: AppsJson; agent: boolean };
+type RefusedCall = { id: string; report: RunnerReport | null; actions: readonly PhoneAction[]; json?: AppsJson; agent: boolean };
+
+type Alternative = { text: string; fix: Fix };
+/** A refused call, its phone's API path, and a test of what the runner has. */
+type Refused = RefusedCall & { phone: string; can: (...names: string[]) => boolean };
+
+/** The other source of the same install. It must take the same options, or the install would lose them and report success. */
+function otherInstall(source: "url" | "upload") {
+  return ({ actions, json, phone, can }: Refused): Alternative | undefined => {
+    const { allowDowngrade, grantPermissions, abi } = json ?? {};
+    const options = { ...(allowDowngrade ? { allowDowngrade } : {}), ...(grantPermissions ? { grantPermissions } : {}), ...(abi ? { abi } : {}) };
+    if (actions.includes("install_flags") && !can(...PHONE_ACTIONS.install_flags.needs)) return undefined;
+    if (source === "url") return can(...PHONE_ACTIONS.url_install.needs) ? { text: "Install the app from a public HTTPS link instead.",
+      fix: { method: "POST", path: `${phone}/app-installs`, body: { source, key: randomUUID(), url: "<public HTTPS link to the APK>", ...options } } } : undefined;
+    // Without direct chunks, the daily relay limit could refuse the upload.
+    return can(...PHONE_ACTIONS.apk_upload.needs, "directChunk") ? { text: "Upload the APK file instead.",
+      fix: { method: "POST", path: `${phone}/app-installs?direct=1`, body: { source, key: randomUUID(), filename: "<name>.apk", totalBytes: "<APK size in bytes>", ...options } } } : undefined;
+  };
+}
+
+/** The same effect with adb, then a plain open. Only an agent can call adb. */
+function withAdb(does: string, ...command: string[]) {
+  return ({ agent, json, phone, can }: Refused): Alternative | undefined => {
+    const packageId = json?.packageId;
+    return agent && can("adbPassthrough") ? { text: `The app was not opened. ${does}, then open it.`,
+      fix: { method: "POST", path: `${phone}/adb`, body: { args: ["shell", ...command, packageId] },
+        then: { method: "POST", path: `${phone}/apps/open`, body: { packageId } } } } : undefined;
+  };
+}
 
 /**
  * Another way to the same result, only if this caller can use it now: the runner has it, and the caller has the
  * right to it. An upload and a link are the same route with the same rights. `fix` is the call for an agent.
  */
-function alternativeTo({ action }: Refusal, { id, report, actions, json, agent }: RefusedCall): { text: string; fix: Fix } | undefined {
-  const can = (...names: string[]) => names.every(name => report!.capabilities.includes(name));
-  const phone = `/v1/phones/${encodeURIComponent(id)}`;
-  // The other source must take the same options and get them, or the install would lose them and report success.
-  const { allowDowngrade, grantPermissions, abi } = json ?? {};
-  const options = { ...(allowDowngrade ? { allowDowngrade } : {}), ...(grantPermissions ? { grantPermissions } : {}), ...(abi ? { abi } : {}) };
-  const flags = actions.includes("install_flags") ? PHONE_ACTIONS.install_flags.needs : [];
-  if (action === "apk_upload" && can(...PHONE_ACTIONS.url_install.needs, ...flags)) return { text: "Install the app from a public HTTPS link instead.",
-    fix: { method: "POST", path: `${phone}/app-installs`, body: { source: "url", key: randomUUID(), url: "<public HTTPS link to the APK>", ...options } } };
-  // Without direct chunks, the daily relay limit could refuse the upload.
-  if (action === "url_install" && can(...PHONE_ACTIONS.apk_upload.needs, "directChunk", ...flags)) return { text: "Upload the APK file instead.",
-    fix: { method: "POST", path: `${phone}/app-installs?direct=1`, body: { source: "upload", key: randomUUID(), filename: "<name>.apk", totalBytes: "<APK size in bytes>", ...options } } };
-  if ((action === "restart" || action === "clear_data") && agent && can("adbPassthrough")) {
-    const clear = action === "clear_data", packageId = json?.packageId;
-    return { text: `The app was not opened. ${clear ? "Clear its data with adb (pm clear)" : "Stop it with adb (am force-stop)"}, then open it.`,
-      fix: { method: "POST", path: `${phone}/adb`, body: { args: ["shell", ...(clear ? ["pm", "clear"] : ["am", "force-stop"]), packageId] },
-        then: { method: "POST", path: `${phone}/apps/open`, body: { packageId } } } };
-  }
-  return undefined;
+const ALTERNATIVES: { [Action in PhoneAction]?: (call: Refused) => Alternative | undefined } = {
+  apk_upload: otherInstall("url"),
+  url_install: otherInstall("upload"),
+  restart: withAdb("Stop it with adb (am force-stop)", "am", "force-stop"),
+  clear_data: withAdb("Clear its data with adb (pm clear)", "pm", "clear"),
+};
+
+function alternativeTo({ action }: Refusal, call: RefusedCall): Alternative | undefined {
+  const can = (...names: string[]) => names.every(name => call.report?.capabilities.includes(name));
+  return ALTERNATIVES[action]?.({ ...call, can, phone: `/v1/phones/${encodeURIComponent(call.id)}` });
 }
 
 export function refusalError(refusal: Refusal, call: RefusedCall): FormattedPhoneError {

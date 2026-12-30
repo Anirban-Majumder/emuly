@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { TimeAgo } from "@/components/ui/event-time";
 import { APK_CHUNK_BYTES, APK_MAX_BYTES, installFinished, type AppInstall, type AppInstallStage, type InstalledApp } from "@/lib/phone/phone-apps-contract";
-import { parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened, parsePhoneError, parseRunnerUpdate, parseUnavailable, readPhoneResponse, type UnavailableControls } from "@/lib/phone/phone-response";
+import { isFeatureRefusal, parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened, parsePhoneError, parseRunnerUpdate, parseUnavailable, readPhoneResponse, type UnavailableControls } from "@/lib/phone/phone-response";
 import { backstopDue, installForPanel } from "@/lib/phone/install-view";
 import s from "@/components/phone/phone-apps.module.css";
 
@@ -64,6 +64,8 @@ type ApiError = Error & { code?: string; limitBytes?: number; fixPath?: string; 
 /** The API's text for an old phone names API calls. The panel has its own update button. */
 const reasonFor = (control: keyof typeof CONTROLS, error: { error: string; message: string }) =>
   error.error === "runner_update_required" ? `Update this phone to ${CONTROLS[control]}.` : error.message;
+const reasonsFor = (unavailable: UnavailableControls) =>
+  Object.fromEntries(Object.entries(unavailable).map(([control, error]) => [control, reasonFor(control as Control, error)])) as { [C in Control]?: string };
 
 /** The install icon: an upload arrow into a tray. */
 const heroIcon = <svg viewBox="0 0 24 24" fill="none"><path d="M12 15.5V5m0 0-4 4m4-4 4 4M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>;
@@ -87,7 +89,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   const input = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
   const transferRunning = useRef(false);
-  const pending = useRef<{ key: string; file?: File; url?: string; id?: string } | null>(null);
+  const pending = useRef<{ key: string; file?: File; url?: string; id?: string; done?: true } | null>(null);
   const alive = useRef(true);
   /** A finished operation the owner dismissed; status refreshes keep ignoring it. */
   const dismissed = useRef<string | null>(null);
@@ -107,10 +109,10 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     }
     return readPhoneResponse(response, parse);
   }, [base]);
-  /** True when the phone cannot do this at all. Its control then shows the reason, and a retry is no help. */
+  /** Shows the reason on the control when the phone cannot do this at all. Returns false for any other error. */
   const refusedFor = (control: Control, cause: unknown) => {
     const { code = "", message } = cause as ApiError;
-    if (code !== "runner_update_required" && code !== "unsupported_action") return false;
+    if (!isFeatureRefusal(code)) return false;
     setUnavailable(current => ({ ...current, [control]: { error: code, message } }));
     return true;
   };
@@ -126,7 +128,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       const { code = "", message, unavailable: refused } = cause as ApiError;
       setInventoryError({ error: code, message: message || "Could not load apps." });
       // A failed check says nothing about the controls, so they stay as they are.
-      if (code === "runner_update_required" || code === "unsupported_action") setUnavailable(refused ?? {});
+      if (isFeatureRefusal(code)) setUnavailable(refused ?? {});
     }
   }, [api, ready]);
   const refreshOperation = useCallback(async () => {
@@ -304,7 +306,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       if (alive.current) setOperation(result);
       if (request.file && result.stage === "uploading") await upload(request.file, result, abort.signal, ticket);
       if (!request.file && alive.current) setUrl("");
-      pending.current = null; // Nothing to retry: the phone has the whole request.
+      request.done = true; // Nothing to retry: the phone has the whole request.
     } catch (cause) {
       if (alive.current && !abort.signal.aborted && (cause as { code?: string }).code === "relay_quota_exceeded") {
         // Not a connection fault: no retry button, a way forward instead.
@@ -355,7 +357,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   const blockedReason = !ready ? "Start the phone first to install apps."
     : "Wait for the current installation to finish.";
   /** Why this phone cannot serve a control. The control stays in the tab order, so a keyboard and a screen reader get it. */
-  const reasons = Object.fromEntries(Object.entries(unavailable).map(([control, error]) => [control, reasonFor(control as Control, error)])) as { [C in Control]?: string };
+  const reasons = reasonsFor(unavailable);
   const needsUpdate = [inventoryError, ...Object.values(unavailable)].some(error => error?.error === "runner_update_required");
   const reasonId = (control: Control) => `apps-${control}-reason-${id}`;
   const refusedProps = (control: Control) => reasons[control] ? { "aria-disabled": true, "aria-describedby": reasonId(control) } as const : {};
@@ -402,9 +404,10 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     <CopyButton text={quotaPrompt} label="Copy prompt" toast="Prompt copied. Paste it into your coding agent" />
   </div>;
   // Both reads fail alike when the phone does not answer: say it once. A failed install keeps its own box, with the retry.
-  const errorBox = error && (pending.current || error !== inventoryError?.message) && <div className={s.alert} role="alert">
+  const canRetry = pending.current && !pending.current.done;
+  const errorBox = error && (canRetry || error !== inventoryError?.message) && <div className={s.alert} role="alert">
     <p>{error}</p>
-    {pending.current && <Button type="button" tiny variant="ghost" disabled={!ready || busy} onClick={() => { void install(undefined, true); }}>Retry connection</Button>}
+    {canRetry && <Button type="button" tiny variant="ghost" disabled={!ready || busy} onClick={() => { void install(undefined, true); }}>Retry connection</Button>}
   </div>;
   const urlForm = <form className={s.url} onSubmit={(event: FormEvent) => { event.preventDefault(); if (!reasons.url_install) void install(); }}>
     <div className={`${s.group} ${blocked ? s.blocked : ""}`} title={blocked ? blockedReason : undefined}>

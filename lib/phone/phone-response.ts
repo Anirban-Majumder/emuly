@@ -103,13 +103,16 @@ export function runnerUpdateMessage(id: string, what: string): string {
 /** Why a feature check refused (phone-actions.ts). Permission errors never get here: login and owner come first. */
 export type AppsActionUnavailableReason = "unsupported" | "outdated" | "unknown";
 
-export type AppsActionErrorInput = {
+type AppsActionErrorInput = {
   phoneId: string;
   action: string;
   reason: AppsActionUnavailableReason;
   /** Plain-language alternative, supplied only when the caller is allowed to use it. */
   alternative?: string;
 };
+
+/** True when a feature check refused: the phone cannot do this at all, so a retry is no help. */
+export const isFeatureRefusal = (code: string | undefined) => code === "runner_update_required" || code === "unsupported_action";
 
 /** The controls of the Apps panel, named as in PHONE_ACTIONS (phone-actions.ts, which the browser cannot load). */
 export const PANEL_CONTROLS = ["open", "url_install", "apk_upload"] as const;
