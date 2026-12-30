@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRunnerCapabilities, CAPABILITIES_LIMIT, CAPABILITIES_TTL_MS, type CapabilityStore } from "./runner-capabilities.ts";
+import { createRunnerCapabilities, CAPABILITIES_LIMIT, CAPABILITIES_TTL_MS, sharedCapabilityStore, type CapabilityStore } from "./runner-capabilities.ts";
 import { appsRunnerGate } from "./apps-runner-gate.ts";
 
 const FULL = ["apkUpload", "fileFetch", "urlInstall"];
@@ -165,6 +165,10 @@ test("130-A4: a removed feature passes for at most the TTL, counted from the req
   assert.deepEqual(await listOf(runner.cache, 7, "p1", ["fileFetch"]), ["fileFetch"]);
   runner.clock = CAPABILITIES_TTL_MS;
   assert.deepEqual(await listOf(runner.cache, 7, "p1", ["fileFetch"]), ["apkUpload"]);
+});
+
+test("130-A4: every caller in a process gets the same store", () => {
+  assert.equal(sharedCapabilityStore(), sharedCapabilityStore());
 });
 
 test("130-A4: with one store, a forget from Apps clears the entry of the stream tickets", async () => {
