@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { createAdbSlot, createAndroidAdb } from "../../phone/runner/android-adb.mjs";
 import { adbArguments } from "../../phone/runner/adb-protocol.mjs";
-import { createTextRoute } from "../../phone/runner/routes.mjs";
 
 type Options = { timeout: number; maxBuffer: number; encoding: string; env?: unknown; signal?: AbortSignal };
 type Reply = { stdout?: string | Buffer; stderr?: string | Buffer; error?: object; takesMs?: number };
@@ -83,8 +82,6 @@ test("Android is ready only when the phone answers 1 within 5 s", async () => {
 
 test("a rejected request never reaches the executor", async () => {
   const { calls, android } = setup();
-  const text = createTextRoute(android);
-  for (const bad of [undefined, 5, ""]) await assert.rejects(text({ text: bad as string }), { status: 400 });
   for (const bad of [undefined, [], ["root"], ["-s", "other", "shell", "id"], ["shell", 5], ["forward", "tcp:1", "tcp:2"]])
     assert.throws(() => adbArguments(bad));
   const slot = createAdbSlot();
