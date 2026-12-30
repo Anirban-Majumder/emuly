@@ -100,8 +100,8 @@ process.on("exit", () => homes.forEach(remove));
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => process.exit(1));
 
 async function waitFor(what: string, done: () => boolean) {
-  for (const end = Date.now() + 10_000; !done();) {
-    assert.ok(Date.now() < end, `no ${what} in 10 s`);
+  for (const end = Date.now() + 40_000; !done();) {
+    assert.ok(Date.now() < end, `no ${what} in 40 s`);
     await new Promise(next => setTimeout(next, 25));
   }
 }

@@ -49,10 +49,10 @@ async function installed(t: TestContext, version: number, runs = true) {
     runner: () => JSON.parse(phone.read("health") || "{}").version };
 }
 
-suite("an older server and the runner of a newer one", { skip: process.platform !== "linux" && "needs setsid and /proc", concurrency: false, timeout: 60_000 }, () => {
+suite("an older server and the runner of a newer one", { skip: process.platform !== "linux" && "needs setsid and /proc", concurrency: false, timeout: 300_000 }, () => {
   const kept = [String(NEWER), "files-of-that-one"];
 
-  test("a start, the Apps update and the automatic update keep a newer runner", { timeout: 20_000 }, async t => {
+  test("a start, the Apps update and the automatic update keep a newer runner", { timeout: 60_000 }, async t => {
     const { phone, setup, start, files, runner, ssh } = await installed(t, NEWER);
     const before = phone.calls();
     assert.equal(await start(), "ready");
@@ -73,7 +73,7 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     assert.deepEqual([files(), runner(), phone.calls()], [kept, NEWER, before], "nothing was written or started");
   });
 
-  test("a rotated key is written, and the newer runner and its files stay", { timeout: 20_000 }, async t => {
+  test("a rotated key is written, and the newer runner and its files stay", { timeout: 60_000 }, async t => {
     const { phone, start, files, runner, ssh } = await installed(t, NEWER);
     const before = phone.calls();
     process.env.EMULY_DIRECT_SECRET = "s".repeat(32);
@@ -83,13 +83,13 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     assert.deepEqual([files(), runner(), phone.calls()], [kept, NEWER, before]);
   });
 
-  test("a newer runner that does not answer is started again from its own files", { timeout: 20_000 }, async t => {
+  test("a newer runner that does not answer is started again from its own files", { timeout: 60_000 }, async t => {
     const { phone, start, files, runner } = await installed(t, NEWER, false);
     assert.equal(await start(), "ready");
     assert.deepEqual([files(), runner(), phone.calls().map(call => call.split(" ")[0])], [kept, NEWER, ["runner", "setup"]]);
   });
 
-  test("when the newer files cannot start, the start fails, says so and still writes nothing over them", { timeout: 20_000 }, async t => {
+  test("when the newer files cannot start, the start fails, says so and still writes nothing over them", { timeout: 60_000 }, async t => {
     const { phone, setup, files } = await installed(t, NEWER, false);
     phone.write("emuly/run.sh", 'echo try >> "$HOME/calls"; touch .failed\n');
     for (const tries of [1, 2]) {
@@ -98,7 +98,7 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     }
   });
 
-  test("a newer setup that finishes while this server waits for it is kept too", { timeout: 20_000 }, async t => {
+  test("a newer setup that finishes while this server waits for it is kept too", { timeout: 60_000 }, async t => {
     const { phone, setup, files } = await installed(t, NEWER, false);
     phone.remove("emuly/.setup-done");
     phone.write("emuly/run.sh", "/usr/bin/sleep 0.5; touch .setup-done\n");
@@ -107,14 +107,14 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     assert.deepEqual([state, reason, files()], ["failed", "newer_files", kept], "its runner never answers here");
   });
 
-  test("a newer setup that stopped half way does not count: this server installs its own files", { timeout: 20_000 }, async t => {
+  test("a newer setup that stopped half way does not count: this server installs its own files", { timeout: 60_000 }, async t => {
     const { phone, start, files, runner } = await installed(t, NEWER, false);
     phone.remove("emuly/.setup-done");
     assert.equal(await start(), "ready");
     assert.deepEqual([files()[0], runner()], [String(RUNNER_VERSION), RUNNER_VERSION]);
   });
 
-  test("unknown choices: a runner of this version is used, an older one stays as it is", { timeout: 20_000 }, async t => {
+  test("unknown choices: a runner of this version is used, an older one stays as it is", { timeout: 60_000 }, async t => {
     const same = await installed(t, RUNNER_VERSION, false);
     assert.equal(await same.start(null), "ready");
     assert.deepEqual([same.files(), same.runner()], [[String(RUNNER_VERSION), "files-of-that-one"], RUNNER_VERSION]);

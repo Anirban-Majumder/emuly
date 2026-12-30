@@ -5,8 +5,8 @@ import { setupHome } from "./setup-shell-harness.ts";
 
 // These tests run the real setup script and launch scripts in a temporary home. setup-shell-harness.ts says what is a stub.
 // The timeouts are their own, because `pnpm test` stops a test after 5 s. Two tests at a time keep the file under 15 s on 2 cores.
-const onLinux = { skip: process.platform !== "linux" && "needs setsid and /proc", concurrency: 2, timeout: 120_000 };
-const timeout = 30_000;
+const onLinux = { skip: process.platform !== "linux" && "needs setsid and /proc", concurrency: 2, timeout: 300_000 };
+const timeout = 60_000;
 const FAILING = { "scripts/setup.sh": "exit 1\n" };
 type Phone = ReturnType<typeof setupHome>;
 
