@@ -838,8 +838,11 @@ for (const [name, setup, minutes, message] of setupDeadlines) test(`a setup that
 test("an Available codespace starts phone setup, checks it until ready, then the phone is running; a failure waits before retrying", async () => {
   const f = fixture(async () => Response.json({ codespaces: [space("generated-phone-cccc", "Available")] }));
   const runs: string[] = [];
+  // A start that replaces the runner must end what this process knows about the old one (#130).
+  const replaced: string[] = [];
+  const disconnect = (_user: number, id: string) => { replaced.push(id); };
   let fail = true;
-  const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context),
+  const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context), disconnect,
     setup: async (_user, name) => { runs.push(name); if (fail) throw new Error("apt failed"); return "ready"; } });
   const state = () => f.database.prepare("SELECT state, state_detail FROM phones WHERE id = 'phone-cccc'").get() as
     { state: string; state_detail: string | null };
@@ -854,13 +857,14 @@ test("an Available codespace starts phone setup, checks it until ready, then the
     assert.equal(f.database.prepare("SELECT failed FROM phone_setup_attempts").get()?.failed, 1);
     await service.sync(1);
     assert.equal(runs.length, 1, "a failed setup waits before it runs again");
+    assert.deepEqual(replaced, ["phone-cccc"], "a failed setup can have replaced the runner");
 
     fail = false;
     f.database.prepare("UPDATE phones SET state_detail = ? WHERE id = 'phone-cccc'").run("Setup needs another attempt. New wording.");
     let now = Date.now();
     let status: "working" | "ready" = "working";
     const ready = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context),
-      clock: () => now, setup: async (_user, name) => { runs.push(name); return status; } });
+      clock: () => now, disconnect, setup: async (_user, name) => { runs.push(name); return status; } });
     await ready.sync(1);
     await flush();
     assert.equal(runs.length, 1, "a server restart preserves the ten-minute failure backoff");
@@ -876,11 +880,13 @@ test("an Available codespace starts phone setup, checks it until ready, then the
     assert.equal(runs.length, 13, "working checks chain at once and stop after twelve");
     await ready.sync(1);
     assert.equal(runs.length, 13, "the chain limit hands back to the poller");
+    assert.equal(replaced.length, 1, "a setup that still works replaced nothing yet");
     now += 21_000;
     status = "ready";
     await ready.sync(1);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(runs.length, 14);
+    assert.equal(replaced.length, 2, "the finished setup");
     assert.equal(state().state, "running");
     assert.equal(f.database.prepare("SELECT android_state FROM phones WHERE id = 'phone-cccc'").get()?.android_state, "booting");
     await ready.sync(1);
