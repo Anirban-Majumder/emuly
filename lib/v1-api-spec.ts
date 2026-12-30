@@ -138,7 +138,7 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
     errors: ["invalid_input", "forbidden", "phone_not_ready", "runner_update_required", "unsupported_action"], docs: FEED },
   { method: "GET", path: "/v1/phones/{id}/stream", auth: "key", summary: "The live feed through Emuly (WebSocket), when stream-ticket returns relay: true. Send the key as a Bearer header.",
     query: [{ name: "quality", type: "string", values: ["bot", "saver", "auto"] }, { name: "control", type: "string", values: ["0", "1"], note: "0 is read-only." }],
-    docs: FEED },
+    errors: ["runner_update_required", "unsupported_action", "connection_unavailable"], docs: FEED },
   { method: "GET", path: "/v1/phones/{id}/ui", auth: "key", summary: "The UI tree as short nodes with text, bounds and tap points. Better than a screenshot for tapping.",
     query: [{ name: "all", type: "string", values: ["0", "1"], note: "1 keeps nodes with no text or action." }],
     reply: { package: "com.example", nodes: [{ text: "Sign in", tap: [540, 360], flags: ["clickable"] }] }, errors: ["ui_unavailable"], docs: ADB },

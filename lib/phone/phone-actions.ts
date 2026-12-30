@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Fix } from "../agent-help.ts";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
-import { formatAppsActionError, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
+import { formatAppsActionError, PANEL_CONTROLS, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
 import type { RunnerReport } from "./runner-capabilities.ts";
 
 /**
@@ -24,7 +24,7 @@ export const PHONE_ACTIONS = {
 } as const satisfies Record<string, { needs: readonly string[]; name: string }>;
 export type PhoneAction = keyof typeof PHONE_ACTIONS;
 
-type AppsJson = { packageId?: unknown; source?: unknown; restart?: unknown; clear_data?: unknown; grantPermissions?: unknown; abi?: unknown };
+type AppsJson = { packageId?: unknown; source?: unknown; restart?: unknown; clear_data?: unknown; grantPermissions?: unknown; abi?: unknown; allowDowngrade?: unknown };
 
 /** What one Apps call does. A path with no entry throws: a new route must name its action before it can run. */
 export function appsActions(path: string, json?: AppsJson): PhoneAction[] {
@@ -50,9 +50,9 @@ export type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason
  * - unsupported: a current runner does not have it, so an update adds nothing.
  * - unknown: no usable report, whatever version it names. That is no permission, and it is no proof that the feature is missing.
  */
-export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[], serverVersion: number = RUNNER_VERSION): Refusal | undefined {
+export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[]): Refusal | undefined {
   if (!report || report.status === "failed") return { action: actions[0]!, reason: "unknown" };
-  const old = report.version === null || report.version < serverVersion;
+  const old = report.version === null || report.version < RUNNER_VERSION;
   if (report.status === "incomplete") return { action: actions[0]!, reason: old ? "outdated" : "unknown" };
   const action = actions.find(name => PHONE_ACTIONS[name].needs.some(need => !report.capabilities.includes(need)));
   return action && { action, reason: old ? "outdated" : "unsupported" };
@@ -68,13 +68,15 @@ export type RefusedCall = { id: string; report: RunnerReport | null; actions: re
 function alternativeTo({ action }: Refusal, { id, report, actions, json, agent }: RefusedCall): { text: string; fix: Fix } | undefined {
   const can = (...names: string[]) => names.every(name => report!.capabilities.includes(name));
   const phone = `/v1/phones/${encodeURIComponent(id)}`;
-  // The other source must take the same options, or the install would lose them.
+  // The other source must take the same options and get them, or the install would lose them and report success.
+  const { allowDowngrade, grantPermissions, abi } = json ?? {};
+  const options = { ...(allowDowngrade ? { allowDowngrade } : {}), ...(grantPermissions ? { grantPermissions } : {}), ...(abi ? { abi } : {}) };
   const flags = actions.includes("install_flags") ? PHONE_ACTIONS.install_flags.needs : [];
   if (action === "apk_upload" && can(...PHONE_ACTIONS.url_install.needs, ...flags)) return { text: "Install the app from a public HTTPS link instead.",
-    fix: { method: "POST", path: `${phone}/app-installs`, body: { source: "url", key: randomUUID(), url: "<public HTTPS link to the APK>" } } };
+    fix: { method: "POST", path: `${phone}/app-installs`, body: { source: "url", key: randomUUID(), url: "<public HTTPS link to the APK>", ...options } } };
   // Without direct chunks, the daily relay limit could refuse the upload.
   if (action === "url_install" && can(...PHONE_ACTIONS.apk_upload.needs, "directChunk", ...flags)) return { text: "Upload the APK file instead.",
-    fix: { method: "POST", path: `${phone}/app-installs?direct=1`, body: { source: "upload", key: randomUUID(), filename: "<name>.apk", totalBytes: "<APK size in bytes>" } } };
+    fix: { method: "POST", path: `${phone}/app-installs?direct=1`, body: { source: "upload", key: randomUUID(), filename: "<name>.apk", totalBytes: "<APK size in bytes>", ...options } } };
   if ((action === "restart" || action === "clear_data") && agent && can("adbPassthrough")) {
     const clear = action === "clear_data", packageId = json?.packageId;
     return { text: `The app was not opened. ${clear ? "Clear its data with adb (pm clear)" : "Stop it with adb (am force-stop)"}, then open it.`,
@@ -90,12 +92,9 @@ export function refusalError(refusal: Refusal, call: RefusedCall): FormattedPhon
   return alternative && call.agent ? { ...error, body: { ...error.body, fix: alternative.fix } } : error;
 }
 
-/** The actions with a control in the Apps panel. */
-export const PANEL_ACTIONS = ["open", "url_install", "apk_upload"] as const satisfies readonly PhoneAction[];
-
 /** The panel controls that this runner cannot serve, with the same error that a click would get. Undefined: none. */
 export function unavailableControls(id: string, report: RunnerReport | null): UnavailableControls | undefined {
-  const entries = PANEL_ACTIONS.flatMap(action => {
+  const entries = PANEL_CONTROLS.flatMap((action: PhoneAction) => {
     const refusal = refusalOf(report, [action]);
     // Unknown locks no control: the server decides again on the click, and a short fault must not need a refresh.
     return refusal && refusal.reason !== "unknown" ? [[action, refusalError(refusal, { id, report, actions: [action], agent: false }).body] as const] : [];

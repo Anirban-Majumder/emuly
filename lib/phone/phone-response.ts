@@ -111,14 +111,16 @@ export type AppsActionErrorInput = {
   alternative?: string;
 };
 
+/** The controls of the Apps panel, named as in PHONE_ACTIONS (phone-actions.ts, which the browser cannot load). */
+export const PANEL_CONTROLS = ["open", "url_install", "apk_upload"] as const;
 /** In the app list reply: the Apps panel controls that this phone cannot serve, with the error a click would get. */
-export type UnavailableControls = { [Control in "open" | "url_install" | "apk_upload"]?: { error: string; message: string } };
+export type UnavailableControls = { [Control in (typeof PANEL_CONTROLS)[number]]?: { error: string; message: string } };
 
 /** A bad entry is dropped: the server decides again on the click. */
 export function parseUnavailable(value: unknown): UnavailableControls {
   const found = (value as { unavailable?: Record<string, unknown> } | null)?.unavailable;
   const out: UnavailableControls = {};
-  for (const control of ["open", "url_install", "apk_upload"] as const) {
+  for (const control of PANEL_CONTROLS) {
     try { if (found?.[control] !== undefined) out[control] = parsePhoneError(found[control]); } catch { /* The server decides. */ }
   }
   return out;

@@ -132,6 +132,12 @@ test("an install can be read, listed and cancelled on a runner that cannot uploa
   assert.ok((await full.call(["GET", `app-installs/${ID}?direct=1`])).body.direct, "a full runner gives the ticket");
 });
 
+test("130-A6: a runner without directChunk is asked once for 20 ticket requests, and never gives a ticket", async () => {
+  const { call, count } = setup(health(EVERY.filter(name => name !== "directChunk")));
+  for (let i = 0; i < 20; i++) assert.equal((await call(["GET", `app-installs/${ID}?direct=1`])).body.direct, undefined);
+  assert.deepEqual([count.health, count.runner, count.tickets], [1, 20, 0]);
+});
+
 test("131-A6: 20 app lists and a 25-chunk upload ask /health once", async () => {
   for (const authKind of ["agent", "session"] as const) {
     const { call, count } = setup(health(EVERY), { authKind });
@@ -190,10 +196,18 @@ test("a path with no action cannot run", () => {
   assert.equal(refusalOf({ status: "ok", version: RUNNER_VERSION, capabilities: [] }, ["live_feed"])?.reason, "unsupported");
 });
 
+/** All install options. A suggested way that lost one would install something else and report success. */
+const OPTIONS = { allowDowngrade: true, grantPermissions: true, abi: "x86_64" };
 const REFUSED: [name: string, call: Call, runnerHas: string[], message: string, fix: Record<string, unknown> | undefined][] = [
   ["an upload, with links", ["POST", "app-installs?direct=1", upload], ["urlInstall"],
     "Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
     { method: "POST", path: "/v1/phones/p1/app-installs", body: { source: "url", key: "", url: "<public HTTPS link to the APK>" } }],
+  ["an upload with every option, with links", ["POST", "app-installs?direct=1", { ...upload, ...OPTIONS }], ["urlInstall", "apkInstallFlags"],
+    "Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs", body: { source: "url", key: "", url: "<public HTTPS link to the APK>", ...OPTIONS } }],
+  ["a link with every option, with direct uploads", ["POST", "app-installs", { ...link, ...OPTIONS }], ["apkUpload", "directChunk", "apkInstallFlags"],
+    "Installing from a link is not supported on this phone. Upload the APK file instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs?direct=1", body: { source: "upload", key: "", filename: "<name>.apk", totalBytes: "<APK size in bytes>", ...OPTIONS } }],
   ["an upload, without links", ["POST", "app-installs?direct=1", upload], ["adbPassthrough", "appLaunch"], "Uploading an APK is not supported on this phone.", undefined],
   ["an upload with -g, when a link install cannot take -g", ["POST", "app-installs?direct=1", { ...upload, grantPermissions: true }], ["urlInstall"],
     "Uploading an APK is not supported on this phone.", undefined],
