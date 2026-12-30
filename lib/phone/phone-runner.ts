@@ -11,6 +11,7 @@ import { phoneObservations } from "./phone-observation.ts";
 import { createActivity, androidIdleMs, ANDROID_IDLE_COMMAND } from "./last-activity.ts";
 import { issueCallTicket, runnerSecret } from "./direct-ticket.ts";
 import { directStreamEnabled } from "./direct-stream.ts";
+import { createRunnerCapabilities, sharedCapabilityStore } from "./runner-capabilities.ts";
 
 const global = globalThis as unknown as { __emulyLinks?: ReturnType<typeof createEmulyLinks>; __emulyLinksVersion?: number; __emulyActivity?: ReturnType<typeof createActivity> };
 const activity = () => global.__emulyActivity ??= createActivity(asyncDb());
@@ -52,6 +53,9 @@ export async function runnerRequest(userId: number, id: string, path: RunnerPath
   const codespaceName = await codespaceFor(userId, id, { need: "active" });
   return links().request({ userId, id, codespaceName }, path, body, query, read);
 }
+/** What each phone's runner can do. Apps and the stream tickets share it, so one forget is enough. */
+export const runnerCapabilities = createRunnerCapabilities((userId, id) => runnerRequest(userId, id, "/health"), Date.now, sharedCapabilityStore());
+
 /**
  * Closes a user's direct (port 8791) streams on every running phone. Best effort: a phone that
  * can't be reached keeps no ticket longer than 30 s. Off when the direct path is off.

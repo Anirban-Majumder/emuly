@@ -1,6 +1,6 @@
 import { getUser } from "../../../../../lib/auth/auth";
 import { findPhone } from "../../../../../lib/phone/phones";
-import { runnerApps, runnerRequest, closeRunner } from "../../../../../lib/phone/phone-runner";
+import { runnerApps, runnerCapabilities, closeRunner } from "../../../../../lib/phone/phone-runner";
 import { createPhoneSetup } from "../../../../../lib/phone/phone-setup";
 import { getAccessToken } from "../../../../../lib/github/github-token";
 import { createPhoneAppsApi } from "../../../../../lib/phone/phone-apps-api";
@@ -11,11 +11,9 @@ import { recordPhoneAgentAction, recordPhoneInstall } from "../../../../../lib/p
 import { addRelayBytes, recordInstallRoute, recordLateTicket, relayAllowance, relayDailyLimit, relayUploads } from "@/lib/phone/relay-quota";
 import { appsRunnerGate } from "@/lib/phone/apps-runner-gate";
 import { withApiUsage } from "@/lib/diagnostics/api-usage-route";
-import { createRunnerCapabilities } from "@/lib/phone/runner-capabilities";
 import { directChunks } from "@/lib/phone/direct-stream";
 
 const setup = createPhoneSetup({ token: getAccessToken });
-const capabilities = createRunnerCapabilities((userId, id) => runnerRequest(userId, id, "/health"));
 const upgrades = new Map<string, Promise<{ status: string }>>();
 const handle = createPhoneAppsApi({ user: getUser, phone: findPhone, action: recordPhoneAgentAction, log: recordPhoneInstall, logRoute: entry => recordInstallRoute(asyncDb(), entry), logLateTicket: entry => recordLateTicket(asyncDb(), entry),
   // Fail open: a missing relay_upload_bytes table (migration not run yet) or a database fault must not stop installs.
@@ -28,22 +26,22 @@ const handle = createPhoneAppsApi({ user: getUser, phone: findPhone, action: rec
     return undefined;
   }) },
   // Old runners have no CORS on the direct port, so only a runner with `directChunk` gets a ticket.
-  direct: async input => (await capabilities.get(input.userId, input.phoneId)).includes("directChunk") ? directChunks(input) : { missing: "old_runner" },
+  direct: async input => (await runnerCapabilities.get(input.userId, input.phoneId, ["directChunk"])).includes("directChunk") ? directChunks(input) : { missing: "old_runner" },
   sharedAdmission: {
   current: (...args) => sharedAppAdmission(asyncDb()).current(...args),
   claim: (...args) => sharedAppAdmission(asyncDb()).claim(...args),
   release: (...args) => sharedAppAdmission(asyncDb()).release(...args),
-}, runner: appsRunnerGate(capabilities, runnerApps), upgrade: async (userId, id) => {
+}, runner: appsRunnerGate(runnerCapabilities, runnerApps), upgrade: async (userId, id) => {
   const key = `${userId}:${id}`;
   const current = upgrades.get(key);
   if (current) return current;
   const work = withLease(asyncDb(), `setup:${id}`, async () => {
     const phone = (await findPhone(userId, id));
     if (!phone) throw new Error("Phone not found");
-    const result = await setup(userId, phone.codespace_name);
+    // Also after a failure: setup can fail after it replaced the runner.
+    const result = await setup(userId, phone.codespace_name).finally(() => runnerCapabilities.forget(userId, id));
     const status = result.state;
     if (status === "failed") throw new Error("Phone setup failed. Try again.");
-    capabilities.forget(userId, id);
     if (status === "ready") closeRunner(userId, id, phone.codespace_name, "scripts_updated");
     return { status };
   }).finally(() => upgrades.delete(key));

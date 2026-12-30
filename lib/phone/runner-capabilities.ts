@@ -1,34 +1,60 @@
-/** A runner gains capabilities on update and never loses them, so a good answer can be kept for a while. */
+/** How long a removed feature can still pass, counted from the moment /health was asked. */
 export const CAPABILITIES_TTL_MS = 5 * 60 * 1000;
-
-/** The Apps route needs these. A runner without one of them is asked again on each call. */
-const REQUIRED = ["apkUpload", "fileFetch"];
-
-type Health = (userId: number, id: string) => Promise<Response>;
+export const CAPABILITIES_LIMIT = 1000;
 
 /**
- * Remembers the runner capabilities of each phone, so each Apps call (and each 4 MiB upload chunk)
- * does not ask the runner for /health first. Only a good answer with every REQUIRED capability is kept: a failed
- * /health or an old runner is asked again on the next call, so a runner update works at once.
+ * What /health said. "failed": no usable answer, so no capability. `version` is set when the runner sent
+ * one, also in a failed report: the first runners answered with a version but had no capabilities list.
  */
-export function createRunnerCapabilities(health: Health, now: () => number = Date.now) {
-  const cache = new Map<string, { capabilities: string[]; until: number }>();
+export type RunnerReport = { status: "ok" | "failed"; version: number | null; capabilities: readonly string[] };
+type Health = (userId: number, id: string) => Promise<Response>;
+
+/** `forgets` counts the calls to forget, so an answer that was on its way during one is not kept. */
+export type CapabilityStore = { entries: Map<string, { report: RunnerReport; until: number }>; forgets: number };
+const createStore = (): CapabilityStore => ({ entries: new Map(), forgets: 0 });
+
+const g = globalThis as unknown as { __runnerCapabilities?: CapabilityStore };
+/**
+ * One store per process, so the forget in apps/update clears it for each caller. On globalThis, because Next loads
+ * a second copy of this module for pages. Only data is shared, so a hot reload runs new code.
+ */
+export const sharedCapabilityStore = () => g.__runnerCapabilities ??= createStore();
+
+/**
+ * Remembers what the runner of each phone can do, so each Apps call (and each 4 MiB upload chunk) does not
+ * ask the runner for /health first. A valid limited list is kept too. Another process can update the runner
+ * (runner-update.ts), so the caller names what the call `needs`: when a kept report lacks one of them, the
+ * runner is asked again before the refusal. Only a call that would be refused pays for that request.
+ */
+export function createRunnerCapabilities(health: Health, now: () => number = Date.now, store = createStore()) {
+  const { entries } = store;
+  async function report(userId: number, id: string, needs: readonly string[] = []): Promise<RunnerReport> {
+    const key = `${userId}:${id}`;
+    const hit = entries.get(key);
+    if (hit && hit.until > now() && needs.every(name => hit.report.capabilities.includes(name))) return hit.report;
+    const asked = now(), forgets = store.forgets;
+    const fresh = await readReport(await health(userId, id));
+    // A forget for any phone counts. That costs one more /health at most, and needs no list of open requests.
+    if (fresh.status === "ok" && store.forgets === forgets) {
+      entries.delete(key);
+      if (entries.size >= CAPABILITIES_LIMIT) entries.delete(entries.keys().next().value!);
+      entries.set(key, { report: fresh, until: asked + CAPABILITIES_TTL_MS });
+    }
+    return fresh;
+  }
   return {
-    async get(userId: number, id: string): Promise<string[]> {
-      const key = `${userId}:${id}`;
-      const hit = cache.get(key);
-      if (hit && hit.until > now()) return hit.capabilities;
-      cache.delete(key);
-      const response = await health(userId, id);
-      if (!response.ok) return [];
-      const status = await response.json().catch(() => null) as { capabilities?: unknown } | null;
-      const capabilities = Array.isArray(status?.capabilities) ? status.capabilities.filter((item): item is string => typeof item === "string") : [];
-      if (REQUIRED.every(name => capabilities.includes(name))) {
-        if (cache.size >= 1000) cache.delete(cache.keys().next().value!);
-        cache.set(key, { capabilities, until: now() + CAPABILITIES_TTL_MS });
-      }
-      return capabilities;
-    },
-    forget(userId: number, id: string) { cache.delete(`${userId}:${id}`); },
+    report,
+    async get(userId: number, id: string, needs?: readonly string[]) { return (await report(userId, id, needs)).capabilities; },
+    forget(userId: number, id: string) { store.forgets += 1; entries.delete(`${userId}:${id}`); },
   };
+}
+
+/** /health is external data. An empty list is valid: the runner says that it has no feature. A missing list is not. */
+async function readReport(response: Response): Promise<RunnerReport> {
+  if (!response.ok) return { status: "failed", version: null, capabilities: [] };
+  const body = await response.json().catch(() => null) as { ok?: unknown; version?: unknown; capabilities?: unknown } | null;
+  const version = Number.isSafeInteger(body?.version) ? body!.version as number : null;
+  const list = body?.capabilities;
+  if (body?.ok !== true || !Array.isArray(list) || !list.every(item => typeof item === "string")) return { status: "failed", version, capabilities: [] };
+  return { status: "ok", version, capabilities: list };
 }

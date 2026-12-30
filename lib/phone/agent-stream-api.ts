@@ -31,7 +31,7 @@ export function createAgentStreamApi({ user, phone, capabilities, direct, baseUr
   user: () => Promise<Identity | null>;
   phone: (userId: number, id: string) => Promise<StoredPhone | undefined>;
   /** The runner's capabilities: a cached /health (runner-capabilities.ts). */
-  capabilities: { get(userId: number, id: string): Promise<string[]>; forget(userId: number, id: string): void };
+  capabilities: { get(userId: number, id: string, needs: readonly string[]): Promise<readonly string[]> };
   /** The direct URL with a ticket, or undefined when the agent must use the relay. */
   direct: (input: AgentTicketInput & { boot?: string | null }) => Promise<{ url: string } | undefined>;
   baseUrl: () => string;
@@ -56,7 +56,7 @@ export function createAgentStreamApi({ user, phone, capabilities, direct, baseUr
         const { body, headers } = phoneNotReady(id, stored);
         return json(body, 409, headers);
       }
-      if (!await hasAgentStream(identity.id, id)) {
+      if (!(await capabilities.get(identity.id, id, ["agentStream"])).includes("agentStream")) {
         return json({ error: "runner_update_required", message: runnerUpdateMessage(id, "The live feed") }, 503);
       }
       const feed = await direct({ codespaceName: stored.codespace_name, phoneId: id, userId: identity.id,
@@ -67,16 +67,6 @@ export function createAgentStreamApi({ user, phone, capabilities, direct, baseUr
       return json({ url: relayUrl(baseUrl(), id, options), relay: true, auth: "bearer", max_seconds: RELAY_MAX_S, ...common });
     },
   };
-
-  /**
-   * The cache may hold the answer from before a runner update (POST apps/update), for up to 5 min.
-   * So a missing capability asks the runner once more. Only old runners pay that second call.
-   */
-  async function hasAgentStream(userId: number, id: string) {
-    if ((await capabilities.get(userId, id)).includes("agentStream")) return true;
-    capabilities.forget(userId, id);
-    return (await capabilities.get(userId, id)).includes("agentStream");
-  }
 
   async function record(identity: Identity, id: string, path: "direct" | "relay", options: FeedOptions, request: Request) {
     if (identity.agentKeyId === undefined) return;
