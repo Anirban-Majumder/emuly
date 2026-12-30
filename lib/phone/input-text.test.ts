@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { adbResult, inputTextArg, planInputText } from "../../phone/runner/adb-protocol.mjs";
-import { createTextRoute } from "../../phone/runner/routes.mjs";
+import { createAndroidDevice } from "../../phone/runner/android-device.mjs";
+import { createDeviceRoutes } from "../../phone/runner/routes.mjs";
 
 test("POST /text escapes shell characters and refuses control characters, so text cannot run a command", async () => {
   assert.equal(inputTextArg("a b;c|d$(e)"), "a%sb\\;c\\|d\\$\\(e\\)");
@@ -9,7 +10,8 @@ test("POST /text escapes shell characters and refuses control characters, so tex
     assert.throws(() => inputTextArg(text), /control characters/, JSON.stringify(text));
   for (const text of ["", "x".repeat(501)]) assert.throws(() => inputTextArg(text), /bad text/);
   const calls: string[][] = [];
-  const route = createTextRoute({ adb: async (args: string[]) => { calls.push(args); } });
+  const device = createAndroidDevice({ adb: async args => { calls.push(args); }, lifecycle: {} as never, hub: {} as never });
+  const route = createDeviceRoutes(device)["POST /text"];
   assert.deepEqual(await route({ text: "a b;c" }), { ok: true });
   assert.deepEqual(calls, [["shell", "input", "text", "a%sb\\;c"]]);
   await assert.rejects(route({ text: "hi\nreboot" }), (error: any) => error.status === 400 && /control characters/.test(error.message));

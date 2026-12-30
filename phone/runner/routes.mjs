@@ -1,5 +1,5 @@
 // Route logic that runner.mjs wires to its real adb and replay cache. It has no side effects at import.
-import { inputTextArg } from "./adb-protocol.mjs";
+import { AdbError } from "./adb-protocol.mjs";
 
 export class HttpError extends Error {
   /** ran (adb errors only): false = adb did not start, true = it ran, "unknown" = it may have run. */
@@ -23,13 +23,38 @@ export function bootOptions({ diagnosticOperation, attempt, repairHome }) {
   };
 }
 
-/** POST /text: the text goes to `input text` only as one shell-escaped argument. @param {{ adb: (args: string[]) => Promise<unknown> }} deps */
-export function createTextRoute({ adb }) {
-  return async ({ text }) => {
-    let arg;
-    try { arg = inputTextArg(text); } catch (error) { throw new HttpError(400, error.message); }
-    await adb(["shell", "input", "text", arg]);
-    return { ok: true };
+/** @param {unknown} value */
+function int(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 10000) throw new HttpError(400, "bad number");
+  return n;
+}
+
+/** The routes of the basic phone operations. A bad field is refused here, before the device. @param {import("./android-device.mjs").PhoneDevice} device */
+export function createDeviceRoutes(device) {
+  return {
+    "POST /boot": body => device.boot(bootOptions(body)),
+    "POST /stop": () => device.stop(),
+    "GET /screenshot": async () => ({ png: await device.screenshot() }),
+    "POST /key": async ({ key }) => {
+      const name = String(key);
+      if (name !== "home" && name !== "back") throw new HttpError(400, "bad key");
+      await device.key(name);
+      return { ok: true };
+    },
+    "POST /tap": async ({ x, y }) => {
+      await device.tap(int(x), int(y));
+      return { ok: true };
+    },
+    "POST /swipe": async ({ x1, y1, x2, y2, ms = 300 }) => {
+      await device.swipe(int(x1), int(y1), int(x2), int(y2), int(ms));
+      return { ok: true };
+    },
+    "POST /text": async ({ text }) => {
+      try { await device.text(text); }
+      catch (error) { throw error instanceof AdbError ? new HttpError(400, error.message) : error; }
+      return { ok: true };
+    },
   };
 }
 

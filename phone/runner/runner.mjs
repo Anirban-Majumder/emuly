@@ -17,13 +17,14 @@ import { createLinksNotifier, linksSummary } from "./links-notifier.mjs";
 import { liveQualities, qualities } from "./scrcpy-protocol.mjs";
 import { createApps, CHUNK_SIZE } from "./apps.mjs";
 import { createAdbSlot, createAndroidAdb } from "./android-adb.mjs";
+import { createAndroidDevice } from "./android-device.mjs";
 import { createAndroidLifecycle } from "./android-lifecycle.mjs";
 import { startAgentDeviceProxy } from "./agent-device-proxy.mjs";
 import { pullSize, ADB_DOWNLOAD_MAX_BYTES, ADB_FILES_MAX, ADB_UPLOAD_MAX_BYTES,
   adbArguments, adbTimeout, isDownload, isScreencap, planInputText } from "./adb-protocol.mjs";
 import { AppError } from "./apk-download.mjs";
 import { createAdbReplay } from "./adb-replay.mjs";
-import { HttpError, bootOptions, createKeyedAdb, createTextRoute, idempotencyKey } from "./routes.mjs";
+import { HttpError, bootOptions, createDeviceRoutes, createKeyedAdb, idempotencyKey } from "./routes.mjs";
 import { createFileFetches } from "./file-fetch.mjs";
 import { createLinks } from "./links.mjs";
 import { createEgress } from "./egress.mjs";
@@ -61,7 +62,7 @@ let lastRequestAt = Date.now();
 // The parts below are made later in this file. A boot or stop comes only from a request, so they exist then.
 const lifecycle = createAndroidLifecycle({ root: ROOT, script, booted,
   // A new emulator makes every open scrcpy session invalid.
-  beforeBoot: () => scrcpy.closeAll(),
+  beforeBoot: () => device.closeViewers(),
   afterBoot: async () => {
     apps.resume();
     talkback.reset();
@@ -73,7 +74,7 @@ const lifecycle = createAndroidLifecycle({ root: ROOT, script, booted,
   },
   prepareStop: () => apps.stop(),
   beforeStop: () => {
-    scrcpy.closeAll();
+    device.closeViewers();
     for (const client of streams.clients) client.close();
     direct.revoke();
     links.clear();
@@ -82,12 +83,6 @@ const lifecycle = createAndroidLifecycle({ root: ROOT, script, booted,
     if (attempt) void events.send(ok ? "boot.ready" : "boot.failed", { attempt, ...(note ? { note } : {}) });
   },
 });
-
-function int(value) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0 || n > 10000) throw new HttpError(400, "bad number");
-  return String(n);
-}
 
 async function readBody(req, limit = 1_000_000) {
   const chunks = [];
@@ -265,7 +260,7 @@ async function runAdb(request, directory) {
     }
     // Same capture as GET /screenshot, so calls within 1 s of each other share one screencap.
     if (isScreencap(request.args)) {
-      try { return { png: await screenshot() }; }
+      try { return { png: await device.screenshot() }; }
       catch (error) { throw new HttpError(502, String(error?.message ?? error).slice(0, 200) || "adb screenshot failed.", true); }
     }
     const args = request.args.map(item => {
@@ -426,23 +421,13 @@ async function requireRoot(feature) {
 // The background stop and boot of POST /system/writable.
 let systemRestart;
 
-const SCREENSHOT_REUSE_MS = 1_000;
-let shot; // { epoch, at, png } or { epoch, pending }
-// Raised after each input: runner POST routes, /agent-device/ calls and browser input on scrcpy. A
-// capture from an older epoch may show the screen from before that input, so it is never shared after it.
-let screenEpoch = 0, inputAt = 0, touchedAt = 0;
-const screenChanged = () => { screenEpoch++; inputAt = Date.now(); };
-function screenshot() {
-  if (shot?.epoch !== screenEpoch) shot = undefined;
-  if (shot?.pending) return shot.pending;
-  if (shot && Date.now() - shot.at < SCREENSHOT_REUSE_MS) return Promise.resolve(shot.png);
-  const pending = adb(["exec-out", "screencap", "-p"], { binary: true, timeout: 15_000 });
-  const epoch = screenEpoch;
-  shot = { epoch, pending };
-  pending.then(png => { if (shot?.pending === pending) shot = { epoch, at: Date.now(), png }; },
-    () => { if (shot?.pending === pending) shot = undefined; });
-  return pending;
-}
+// Input on the phone: runner POST routes, /agent-device/ calls and browser input on scrcpy.
+let inputAt = 0, touchedAt = 0;
+const screenChanged = () => { device.screenChanged(); inputAt = Date.now(); };
+// One shared scrcpy session per quality (scrcpy-hub.mjs). EMULY_SHARED_STREAM=0 gives each viewer its own.
+const scrcpy = createHub({ open: quality => openScrcpy({ adb, ADB, SERIAL, ROOT, quality }),
+  share: process.env.EMULY_SHARED_STREAM !== "0", onInput: input => { screenChanged(); touchedAt = Date.now(); recorder.control(input); } });
+const device = createAndroidDevice({ adb, lifecycle, hub: scrcpy });
 
 // The UI tree from `uiautomator dump` (ui-tree.mjs), for when the fast reader cannot run.
 const readAdb = uiAdb(adb);
@@ -458,36 +443,11 @@ const talkback = createTalkback({ adb, adbPath: ADB, espeakApk: join(ROOT, "runn
 
 const routes = {
   "GET /health": async () => healthReply({ version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, image: await phoneImage(),
-    ...await lifecycle.readDevice(), host: await hostInfo.fields(), bootNote: lifecycle.bootNote(),
-    busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycle.work() + fetches.active() + (adbSlot.busy() ? 1 : 0),
+    ...await device.readiness(), host: await hostInfo.fields(), bootNote: lifecycle.bootNote(),
+    busy: { viewers: device.viewers(), links: links.count(), work: requestsInFlight + lifecycle.work() + fetches.active() + (adbSlot.busy() ? 1 : 0),
       idle_ms: Date.now() - lastRequestAt } }),
 
-  "POST /boot": body => lifecycle.boot(bootOptions(body)),
-  "POST /stop": () => lifecycle.stop(),
-
-  "POST /key": async ({ key }) => {
-    const keys = { home: "3", back: "4" };
-    if (!Object.hasOwn(keys, key)) throw new HttpError(400, "bad key");
-    await adb(["shell", "input", "keyevent", keys[key]]);
-    return { ok: true };
-  },
-
-  // A full-screen PNG costs ~2 s of phone CPU (more during boot). Callers that ask at the same time
-  // (previews in several tabs, fallback polls, agents) share one capture, and a result stays
-  // valid for SCREENSHOT_REUSE_MS, so Android does the work once.
-  "GET /screenshot": async () => ({ png: await screenshot() }),
-
-  "POST /tap": async ({ x, y }) => {
-    await adb(["shell", "input", "tap", int(x), int(y)]);
-    return { ok: true };
-  },
-
-  "POST /swipe": async ({ x1, y1, x2, y2, ms = 300 }) => {
-    await adb(["shell", "input", "swipe", int(x1), int(y1), int(x2), int(y2), int(ms)]);
-    return { ok: true };
-  },
-
-  "POST /text": createTextRoute({ adb }),
+  ...createDeviceRoutes(device),
   "POST /talkback": body => liveUi.hold(() => talkback.run(body)),
 
   "GET /apps": () => apps.inventory(),
@@ -653,7 +613,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/screenshot" && (url.searchParams.has("scale") || url.searchParams.has("format"))) {
       const scale = screenshotScale(url.searchParams);
       const format = screenshotFormat(url.searchParams);
-      const image = await encodeScreenshot(await screenshot(), format, scale);
+      const image = await encodeScreenshot(await device.screenshot(), format, scale);
       res.writeHead(200, { "content-type": image.type, "cache-control": "no-store", "x-screenshot-scale": String(image.scale) });
       return res.end(image.bytes);
     }
@@ -703,11 +663,8 @@ const server = createServer(async (req, res) => {
   }
 }).listen(PORT, "127.0.0.1", () => console.log(`runner listening on 127.0.0.1:${PORT}`));
 
-// One shared scrcpy session per quality (scrcpy-hub.mjs). EMULY_SHARED_STREAM=0 gives each viewer its own.
-const scrcpy = createHub({ open: quality => openScrcpy({ adb, ADB, SERIAL, ROOT, quality }),
-  share: process.env.EMULY_SHARED_STREAM !== "0", onInput: input => { screenChanged(); touchedAt = Date.now(); recorder.control(input); } });
 // Recordings live next to the runner, not in /tmp, so a file survives a runner restart.
-const recorder = createRecorder({ attach: (socket, quality) => scrcpy.attach(socket, quality, { audio: true }), qualities,
+const recorder = createRecorder({ attach: (socket, quality) => device.attach(socket, quality, { audio: true }), qualities,
   sample: () => liveUi.sample(), sampleDone: () => liveUi.sampleDone(), pictureAt: () => scrcpy.lastChangeAt(), dir: join(ROOT, "recordings") });
 // Finish a recording that a killed runner left without MP4 tables (recording.mjs).
 void recorder.recover();
@@ -730,7 +687,7 @@ const direct = createDirectServer({ ws, keyFile: join(ROOT, ".direct-key"), port
   chunk: (id, bytes, offset, digest) => apps.content(id, bytes, offset, digest),
   // One request of the Emuly server, allowed by its call ticket, goes to the private server above.
   call: { port: () => PORT, secret: () => runnerKey.value() },
-  attach: (client, quality, options) => scrcpy.attach(client, quality, options) });
+  attach: (client, quality, options) => device.attach(client, quality, options) });
 void direct.start();
 const streams = new ws.WebSocketServer({ noServer: true, maxPayload: 16_384, perMessageDeflate: false });
 const relays = new ws.WebSocketServer({ noServer: true, maxPayload: RELAY_MAX_PAYLOAD, perMessageDeflate: false });
@@ -747,7 +704,7 @@ server.on("upgrade", async (req, socket, head) => {
   streams.handleUpgrade(req, socket, head, client => {
     const quality = url.searchParams.get("quality") ?? "auto";
     // control=0: a read-only agent feed through the Vercel relay (app/v1/phones/[id]/stream).
-    scrcpy.attach(client, Object.hasOwn(liveQualities, quality) ? quality : "auto",
+    device.attach(client, Object.hasOwn(liveQualities, quality) ? quality : "auto",
       { audio: url.searchParams.get("audio") === "1", control: url.searchParams.get("control") !== "0" });
   });
 });
