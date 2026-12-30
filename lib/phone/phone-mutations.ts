@@ -269,8 +269,6 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         // logged: it can hold a token from the SSH output.
         status = "failed";
       }
-      // Setup can replace the runner, also when it fails after that. "working" replaced nothing yet.
-      if (status !== "working") disconnect?.(userId, id, codespaceName);
       // Recheck the attempt and phone inside the transaction after the remote call.
       const committed = await transaction(database, async queries => {
         const current = (await queries.execute({ sql: `SELECT p.machine, p.last_started_at, p.android_state FROM phone_setup_attempts a JOIN phones p ON p.id = a.phone_id
