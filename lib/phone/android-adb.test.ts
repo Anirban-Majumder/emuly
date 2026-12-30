@@ -80,10 +80,13 @@ test("Android is ready only when the phone answers 1 within 5 s", async () => {
     assert.equal(await setup(reply).android.booted(), false);
 });
 
-test("a rejected request never reaches the executor", async () => {
-  const { calls, android } = setup();
+test("arguments that are not one adb command for this phone are refused", () => {
   for (const bad of [undefined, [], ["root"], ["-s", "other", "shell", "id"], ["shell", 5], ["forward", "tcp:1", "tcp:2"]])
     assert.throws(() => adbArguments(bad));
+});
+
+test("while one command holds the slot, a second one is refused before adb starts", async () => {
+  const { calls, android } = setup();
   const slot = createAdbSlot();
   const request = async () => {
     const release = slot.take();

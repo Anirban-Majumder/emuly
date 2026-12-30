@@ -261,6 +261,29 @@ onBoth("when the stream dies first, its viewers close and the held touch gets no
   assert.equal(phone.touchesDown.size, 1);
 });
 
+test("a screenshot asks Android for a PNG as raw bytes, with a limit of 15 s", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff]);
+  const calls: { args: string[]; timeout: number; encoding: string }[] = [];
+  const { adb } = createAndroidAdb({ sdk: "/sdk", root: "/no-such-folder",
+    exec: (_cmd: string, args: string[], { timeout, encoding }: { timeout: number; encoding: string }, done: Done) => {
+      calls.push({ args, timeout, encoding });
+      done(null, encoding === "buffer" ? png : png.toString("utf8"), "");
+    } });
+  const device = createAndroidDevice({ adb, lifecycle: {} as never, hub: {} as never });
+  assert.deepEqual(await device.screenshot(), png, "text decoding would damage the picture");
+  assert.deepEqual(calls, [{ args: ["-s", "emulator-5554", "exec-out", "screencap", "-p"], timeout: 15_000, encoding: "buffer" }]);
+});
+
+test("the boot route passes the valid fields of its body on, and the stop route stops the phone", async () => {
+  const calls: unknown[] = [];
+  const routes = createDeviceRoutes({ boot: async (options: unknown) => { calls.push(options); return { booted: true, seconds: 3 }; },
+    stop: async () => { calls.push("stop"); return { stopped: true, seconds: 1 }; } } as unknown as PhoneDevice);
+  const operation = "0123456789abcdef0123456789abcdef";
+  assert.deepEqual(await routes["POST /boot"]({ attempt: "try-1", diagnosticOperation: operation, repairHome: true }), { booted: true, seconds: 3 });
+  assert.deepEqual(await routes["POST /stop"](), { stopped: true, seconds: 1 });
+  assert.deepEqual(calls, [{ attempt: "try-1", operation, repairHome: true }, "stop"]);
+});
+
 test("the routes give the device checked numbers and names, and a refused request never reaches it", async () => {
   const { device, phone } = createFakeDevice();
   const routes = createDeviceRoutes(device);
