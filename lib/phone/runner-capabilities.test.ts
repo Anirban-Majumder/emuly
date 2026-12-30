@@ -196,17 +196,23 @@ test("130-A4: with one store, a forget from Apps clears the entry of the stream 
   assert.equal(apps.calls, 2, "another phone of this user keeps its entry");
 });
 
-test("130-A4: a report that was forgotten or replaced during a failed question is not used again", async () => {
-  for (const meanwhile of ["forget", "replace"]) {
+test("130-A4: a failed question uses what is kept when it ends, not what was kept when it began", async () => {
+  const cases: [string, (runner: ReturnType<typeof fakeRunner>) => unknown, "ok" | "failed", string[]][] = [
+    ["forgotten", ({ cache }) => cache.forget(7, "p1"), "failed", []],
+    ["replaced by a better report", runner => { runner.answer = report(["appsInventory", "apkUpload"]); return listOf(runner.cache, 7, "p1", ["apkUpload"]); }, "ok", ["appsInventory", "apkUpload"]],
+    ["replaced by a report without the needed name", runner => { runner.answer = report(["links"], 60); return listOf(runner.cache, 7, "p1", ["links"]); }, "failed", []],
+    ["not changed", () => {}, "ok", ["appsInventory"]],
+  ];
+  for (const [name, meanwhile, status, capabilities] of cases) {
     let fail!: (response: Response) => void;
     const runner = fakeRunner(report(["appsInventory"], 60));
     await listOf(runner.cache, 7, "p1");
     runner.answer = () => new Promise<Response>(resolve => { fail = resolve; });
     const late = runner.cache.report(7, "p1", ["appsInventory"], ["apkUpload"]);
-    if (meanwhile === "forget") runner.cache.forget(7, "p1");
-    else { runner.answer = report(FULL); await listOf(runner.cache, 7, "p1", ["apkUpload"]); }
+    await meanwhile(runner);
     fail(new Response("down", { status: 502 }));
-    assert.equal((await late).status, "failed", meanwhile);
+    const { status: got, capabilities: list } = await late;
+    assert.deepEqual({ got, list: [...list] }, { got: status, list: capabilities }, name);
   }
 });
 

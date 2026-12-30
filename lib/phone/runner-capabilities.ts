@@ -41,15 +41,19 @@ export function createRunnerCapabilities(health: Health, now: () => number = Dat
     if (entries.size >= CAPABILITIES_LIMIT) entries.delete(entries.keys().next().value!);
     entries.set(key, { report, until: asked + CAPABILITIES_TTL_MS });
   }
+  /** The kept report of this phone, if it is still valid and has each needed name. */
+  function usable(key: string, needs: readonly string[]) {
+    const hit = entries.get(key);
+    return hit && hit.until > now() && hasAll(hit.report, needs) ? hit.report : undefined;
+  }
   async function report(userId: number, id: string, needs: readonly string[] = [], wants: readonly string[] = []): Promise<RunnerReport> {
     const key = `${userId}:${id}`;
-    const hit = entries.get(key);
-    const kept = hit && hit.until > now() && hasAll(hit.report, needs) ? hit.report : undefined;
+    const kept = usable(key, needs);
     if (kept && (!isOld(kept) || hasAll(kept, wants))) return kept;
     const asked = now(), forgets = store.forgets;
     const fresh = await health(userId, id).then(readReport).catch(error => { if (kept) return FAILED; throw error; });
-    // Only a wanted name was missing, so the kept report still serves this call, unless an update dropped or replaced it meanwhile.
-    if (kept && fresh.status !== "ok" && entries.get(key) === hit) return kept;
+    // Only a wanted name was missing, so a kept report still serves this call. An update can drop or replace it meanwhile: use what is kept now.
+    if (kept && fresh.status !== "ok") return usable(key, needs) ?? fresh;
     // A forget for any phone counts. That costs one more /health at most, and needs no list of open requests.
     if (fresh.status === "ok" && store.forgets === forgets) keep(key, fresh, asked);
     return fresh;
