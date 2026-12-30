@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bootClock, bootProgress } from "./boot-progress.ts";
-import { SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL, START_PENDING_DETAIL } from "./phone-lifecycle.ts";
+import { SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_NEWER_FILES_DETAIL, SETUP_STUCK_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL, START_PENDING_DETAIL } from "./phone-lifecycle.ts";
 import { BOOT_FAILED_DETAIL, STOP_UNCONFIRMED } from "./phone-stage.ts";
 
 const START = "2026-11-27T10:00:00.000Z";
@@ -99,6 +99,7 @@ test("a failure has a fixed reason, and says if Emuly retries", () => {
   // stored row | reason | retry | hint
   const rows: [Parameters<typeof phone>[0], string, "automatic" | "user_action", RegExp][] = [
     [{ ...setupFailed, state_detail: SETUP_FAILURE_DETAIL }, SETUP_FAILURE_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
+    [{ ...setupFailed, state_detail: SETUP_NEWER_FILES_DETAIL }, SETUP_NEWER_FILES_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
     [{ ...setupFailed, state_detail: SETUP_UNKNOWN_CHOICES_DETAIL }, SETUP_UNKNOWN_CHOICES_DETAIL, "automatic", /^Keep waiting with wait_for=ready\./],
     [{ ...setupFailed, state_detail: secret }, "Phone setup failed.", "automatic", /^Keep waiting with wait_for=ready\./],
     [{ state: "error", state_detail: SETUP_GAVE_UP_DETAIL }, SETUP_GAVE_UP_DETAIL, "user_action", /^POST start/],

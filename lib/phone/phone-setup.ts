@@ -29,8 +29,8 @@ const QUICK_CHECK_PAUSE_MS = 1_000;
 export class PhoneSetupError extends Error {}
 export type SetupStatus = "ready" | "working";
 export type SetupResult = { state: SetupStatus | "failed"; cursor: number; progress: Step[]; freshness: "observed" | "unavailable";
-  /** Why a failed setup changed nothing: this server does not know the phone's saved choices. */
-  reason?: "unknown_choices" };
+  /** The failed files are those of a newer server, so this server did not replace them. */
+  newerFiles?: true };
 
 /** Runs in the codespace in the background, so no connection stays open while Android installs. */
 const RUN = `#!/usr/bin/env bash
@@ -63,18 +63,18 @@ touch .failed
  * exits 1 with a fixed failure marker after a failed run, allowing a later retry.
  * It never writes over the files of a newer server (rules: runner-compatibility.ts). `preset` null: this server does not
  * know the phone's choices. The script then holds no files. It writes the keys, uses or starts what is installed,
- * and prints EMULY_UNKNOWN when that is older than this server.
+ * and fails when that is older than this server.
  */
 export function setupScript(cursor = 0, preset: string | null = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
-  const uploads = readSetupFiles(setupFiles(phoneConfiguration(playStore)));
-  const files: [string, string][] = preset === null ? [] : [...uploads.map(([file, text]) => [file, Buffer.from(text).toString("base64")] as [string, string]),
+  const known = preset !== null;
+  const uploads = known ? readSetupFiles(setupFiles(phoneConfiguration(playStore))) : [];
+  const files: [string, string][] = !known ? [] : [...uploads.map(([file, text]) => [file, Buffer.from(text).toString("base64")] as [string, string]),
     ["runner/ws.cjs", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/index.js")).toString("base64")],
     ["runner/ws.LICENSE", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/LICENSE")).toString("base64")],
     ["device.env", Buffer.from(deviceEnv(preset, playStore)).toString("base64")],
     ["run.sh", Buffer.from(RUN.replace('builtin cd', `export EMULY_DIAGNOSTICS=${diagnosticOperation() ? "1" : "0"}\nexport PH_OPERATION_ID=${diagnosticOperation() ?? "disabled"}\n${agentDeviceExport()}\nbuiltin cd`)).toString("base64")]];
   const writes = files.map(([file, body]) => `mkdir -p "$(dirname "${file}")"\necho '${body}' | base64 -d > "${file}"`);
-  const known = preset !== null;
-  const hash = filesVersion(uploads);
+  const hash = known ? filesVersion(uploads) : "unknown";
   writes.push(`echo '${hash}' > .scripts-version`);
   // A plain shell, not a login shell: the image's rvm profile fails under bash and kills the run.
   // Node comes from the image's nvm, which the profile would add to PATH.
@@ -141,9 +141,12 @@ emuly_wait
 # Without .setup-done that setup stopped half way, so its files do not count.
 installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
 if [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ]; then
+  echo EMULY_NEWER
   bash scripts/autostart.sh
   emuly_wait final
-  emuly_reason kept; echo EMULY_FAILED; exit 1
+  # run.sh ended before the wait looked at it. The next try must not report its .failed again.
+  if emuly_current; then echo EMULY_READY; exit 0; fi
+  emuly_reason kept; rm -f .pid .failed; echo EMULY_FAILED; exit 1
 fi
 ${known ? `# Not finished until run.sh ends: a stop in the middle must not let the next autostart trust these files.
 rm -f .setup-done
@@ -162,7 +165,7 @@ ph_end
 emuly_wait final
 # Reached only when emuly_wait returns at once: launch-setup.sh left no live .pid to wait on.
 emuly_reason launched
-echo EMULY_WORKING` : `emuly_reason unknown_choices; echo EMULY_UNKNOWN; exit 1`}
+echo EMULY_WORKING` : `emuly_reason unknown_choices; echo EMULY_FAILED; exit 1`}
 `;
 }
 
@@ -233,9 +236,11 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
   }
   /** True when this server can use the runner as it is (rules: runner-compatibility.ts). */
   function canUse(health: RunnerHealth | null, codespaceName: string, choices: PhoneChoices | null) {
+    // No answer yet: do not read and hash the files for each question of a wake.
+    if (health?.ok !== true) return false;
     const fit = runnerFit(health, RUNNER_VERSION, choices && scriptsVersion(phoneConfiguration(choices.playStore)));
     // A changed EMULY_DIRECT_SECRET leaves the old key on disk; a mismatch sends setup over SSH, which writes the new one.
-    if (!health || (fit !== "current" && fit !== "newer") || !keyMatches(health, runnerKeyFingerprint(runnerSecret(codespaceName)))) return false;
+    if ((fit !== "current" && fit !== "newer") || !keyMatches(health, runnerKeyFingerprint(runnerSecret(codespaceName)))) return false;
     if (choices && imageConflict(health, choices)) console.warn(`[setup] ${codespaceName} has another Android image than the saved one; it starts as it is`);
     return true;
   }
@@ -274,7 +279,6 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
     if (reason && !output.includes("EMULY_READY")) console.warn(`[setup] ${codespaceName} ${reason.slice(13, 240).replace(/[^\w .:=\[\]"-]/g, "_")}`);
     if (result.code === 0 && output.includes("EMULY_READY")) return { state: "ready", ...progress };
     if (result.code === 0 && output.includes("EMULY_WORKING")) return { state: "working", ...progress };
-    if (output.includes("EMULY_UNKNOWN")) return { state: "failed", ...progress, reason: "unknown_choices" };
-    return { state: "failed", ...progress };
+    return { state: "failed", ...progress, ...(output.includes("EMULY_NEWER") ? { newerFiles: true as const } : {}) };
   }, { collect, quickCheck, readHealth });
 }

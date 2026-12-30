@@ -17,7 +17,7 @@ import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
 import { createDefinitelyFailed, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart, decideStop, isStillBooting,
-  KEEP_MAX_MS, phoneState, requestEvent, SETUP_CHECK_MS, SETUP_FAILED_EVENT, SETUP_FAILURE_DETAIL, SETUP_RETRY_MS, SETUP_STARTED_EVENT, SETUP_UNKNOWN_CHOICES_DETAIL, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
+  KEEP_MAX_MS, phoneState, requestEvent, SETUP_CHECK_MS, SETUP_FAILED_EVENT, SETUP_FAILURE_DETAIL, SETUP_NEWER_FILES_DETAIL, SETUP_RETRY_MS, SETUP_STARTED_EVENT, SETUP_UNKNOWN_CHOICES_DETAIL, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
 import { candidatePhoneName, PHONE_ID } from "../shared/phone-name.ts";
 import { createDiagnostics, measure, newDiagnosticId } from "../diagnostics/diagnostics.ts";
 import { createStateCounts, stateErrorOf, type StateReason } from "../diagnostics/state-usage.ts";
@@ -240,6 +240,9 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
         if (current.state !== "booting" || current.codespace_name !== codespaceName) return;
         wake = current.last_stopped_at !== null;
         choices = savedChoices(current);
+        // On a first start nothing is installed yet, so this server can only fail. The server that knows the choices may
+        // sync a moment later: do not make it wait for our retry time. Say why the start fails only when it did not come.
+        if (!choices && !wake && clock() - Date.parse(current.last_started_at ?? "") < SETUP_RETRY_MS) return;
         const saved = (await queries.execute({ sql: "SELECT attempt, retry_at, failed FROM phone_setup_attempts WHERE phone_id = ?", args: [id] })).rows[0];
         if (!chained && Number(saved?.retry_at ?? 0) > clock()) return;
         const next = Number(saved?.attempt ?? 0) + 1;
@@ -255,14 +258,14 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       });
       if (attempt === undefined) return false;
       let status: "ready" | "working" | "failed";
-      let failure = SETUP_FAILURE_DETAIL;
+      let newerFiles = false;
       try {
         status = await diagnostics.scope(operationId, () => measure("setup_check", async () => {
           // A runner that autostart.sh started answers without SSH; skip the SSH connect.
           if (await setup.quickCheck?.(userId, codespaceName, choices, wake ? WAKE_CHECK_MS : 0)) return "ready";
           const result = await setup(userId, codespaceName, choices);
           const state = typeof result === "string" ? result : result.state;
-          if (typeof result !== "string" && result.reason === "unknown_choices") failure = SETUP_UNKNOWN_CHOICES_DETAIL;
+          newerFiles = typeof result !== "string" && result.newerFiles === true;
           if (state === "failed") throw new Error("Phone setup failed.");
           return state;
         }, { attempt }));
@@ -283,13 +286,13 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
           await queries.execute({ sql: "UPDATE phone_setup_attempts SET retry_at = ?, failed = ? WHERE phone_id = ? AND attempt_id = ?", args: [retryAt, status === "failed" ? 1 : 0, id, attemptId] });
           if (giveUp) {
             await queries.execute({ sql: "DELETE FROM phone_setup_attempts WHERE phone_id = ? AND attempt_id = ?", args: [id, attemptId] });
-            await queries.execute({ sql: "UPDATE phones SET state = 'error', state_detail = ? WHERE user_id = ? AND id = ?", args: [giveUp.detail, userId, id] });
+            await queries.execute({ sql: "UPDATE phones SET state = 'error', state_detail = ? WHERE user_id = ? AND id = ?", args: [choices ? giveUp.detail : SETUP_UNKNOWN_CHOICES_DETAIL, userId, id] });
             states.record({ from: "booting", to: "error", reason: "error", since: current.last_started_at as string | null });
             await event(userId, id, "error", giveUp.event, queries);
             return "gave_up";
           }
           if (status === "failed") {
-            await queries.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [failure, userId, id] });
+            await queries.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [!choices ? SETUP_UNKNOWN_CHOICES_DETAIL : newerFiles ? SETUP_NEWER_FILES_DETAIL : SETUP_FAILURE_DETAIL, userId, id] });
             await event(userId, id, "error", SETUP_FAILED_EVENT, queries);
           }
         } else {

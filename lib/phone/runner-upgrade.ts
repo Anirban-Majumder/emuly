@@ -1,3 +1,4 @@
+import { InputError } from "../http.ts";
 import { savedChoices, type PhoneChoices } from "./runner-compatibility.ts";
 import type { SetupResult } from "./phone-setup.ts";
 
@@ -25,7 +26,10 @@ export function createRunnerUpgrade({ phone, setup, lease, changed, ready }: {
     const work = lease(id, async () => {
       const stored = await phone(userId, id);
       if (!stored) throw new Error("Phone not found");
-      const { state } = await setup(userId, stored.codespace_name, savedChoices(stored));
+      const choices = savedChoices(stored);
+      const { state } = await setup(userId, stored.codespace_name, choices);
+      // The general advice after a failed update is a stop and a start, and that start would fail too.
+      if (state === "failed" && !choices) throw new InputError(409, "This version of Emuly does not know this phone's settings, so it cannot update the phone. The phone still works. Do not stop it for this update.", undefined, "unknown_phone_settings");
       if (state === "failed") throw new Error("Phone setup failed. Try again.");
       changed(userId, id);
       if (state === "ready") ready(userId, id, stored.codespace_name);

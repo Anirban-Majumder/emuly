@@ -1178,7 +1178,7 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
   const seen: unknown[] = [];
   const setup = Object.assign(async (_user: number, _name: string, choices: unknown) => {
     seen.push(["setup", choices]);
-    return { state: "failed" as const, reason: "unknown_choices" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
+    return { state: "failed" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
   }, { quickCheck: async (_user: number, _name: string, choices: unknown) => { seen.push(["check", choices]); return false; } });
   const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context), setup });
   const start = async (preset: string, playStore: number) => {
@@ -1194,10 +1194,14 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
     f.add("phone-aaaa");
     const saved = { preset: "pixel_9", playStore: true };
     assert.deepEqual(await start("pixel_9", 1), [["check", saved], ["setup", saved]]);
+    f.database.prepare("UPDATE phones SET last_stopped_at = NULL, last_started_at = ?").run(new Date().toISOString());
+    assert.deepEqual(await start("pixel_12", 0), [], "a new phone is left to the server that knows its choices");
+    assert.equal(f.database.prepare("SELECT count(*) AS n FROM phone_setup_attempts").get()!.n, 0, "with no retry time that this server must wait for");
+    f.database.prepare("UPDATE phones SET last_started_at = ?").run(new Date(Date.now() - 11 * 60_000).toISOString());
     assert.deepEqual(await start("pixel_12", 0), [["check", null], ["setup", null]]);
     const phone = f.database.prepare("SELECT state, state_detail FROM phones WHERE id = 'phone-aaaa'").get()!;
     assert.equal(phone.state, "booting");
-    assert.match(String(phone.state_detail), /does not know this phone's settings.*changed nothing.*10 minutes/);
+    assert.match(String(phone.state_detail), /does not know this phone's settings.*changed nothing.*after Emuly is updated/);
   } finally { await f.close(); }
 });
 

@@ -87,11 +87,13 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     assert.deepEqual([files(), runner(), phone.calls().map(call => call.split(" ")[0])], [kept, NEWER, ["runner", "setup"]]);
   });
 
-  test("when the newer files cannot start, the start fails and still writes nothing over them", { timeout: 20_000 }, async t => {
-    const { phone, start, files } = await installed(t, NEWER, false);
-    phone.write("emuly/run.sh", "exit 1\n");
-    assert.equal(await start(), "failed");
-    assert.deepEqual(files(), kept);
+  test("when the newer files cannot start, the start fails, says so and still writes nothing over them", { timeout: 20_000 }, async t => {
+    const { phone, setup, files } = await installed(t, NEWER, false);
+    phone.write("emuly/run.sh", 'echo try >> "$HOME/calls"; touch .failed\n');
+    for (const tries of [1, 2]) {
+      const { state, newerFiles } = await setup(1, SPACE, STANDARD);
+      assert.deepEqual([state, newerFiles, files(), phone.calls().length], ["failed", true, kept, tries], "each try starts the files again");
+    }
   });
 
   test("a newer setup that stopped half way does not count: this server installs its own files", { timeout: 20_000 }, async t => {
@@ -105,6 +107,11 @@ suite("an older server and the runner of a newer one", { skip: process.platform 
     const same = await installed(t, RUNNER_VERSION, false);
     assert.equal(await same.start(null), "ready");
     assert.deepEqual([same.files(), same.runner()], [[String(RUNNER_VERSION), "files-of-that-one"], RUNNER_VERSION]);
+
+    const empty = setupHome(t);
+    const setup = createPhoneSetup({ token: async () => "token", exec: async ({ stdin }) => ({ output: await empty.run(String(stdin)), code: 1 }) });
+    assert.equal((await setup(1, SPACE, null)).state, "failed");
+    assert.deepEqual([empty.calls(), empty.exists("emuly/run.sh"), empty.exists("emuly/device.env")], [[], false, false], "a first start installs nothing");
 
     const older = await installed(t, RUNNER_VERSION - 1);
     const before = older.phone.calls();

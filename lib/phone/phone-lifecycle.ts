@@ -109,7 +109,8 @@ export function decideStop(phone: Pick<LifecyclePhone, "state" | "last_started_a
 }
 /** The state_detail of a failed setup that Emuly retries by itself. Shared, so a reader matches the writer. */
 export const SETUP_FAILURE_DETAIL = "Phone setup failed. Emuly tries again in about 10 minutes.";
-export const SETUP_UNKNOWN_CHOICES_DETAIL = "This version of Emuly does not know this phone's settings, so it changed nothing on the phone. Emuly tries again in about 10 minutes.";
+export const SETUP_NEWER_FILES_DETAIL = "A newer version of Emuly set up this phone, and its phone runner did not start. This older version did not replace it. Emuly tries again in about 10 minutes.";
+export const SETUP_UNKNOWN_CHOICES_DETAIL = "This version of Emuly does not know this phone's settings, so it changed nothing on the phone. The phone can start after Emuly is updated.";
 /** The activity messages of a setup attempt. phones.ts finds the start of a retry with them. */
 export const SETUP_STARTED_EVENT = "Phone setup started";
 export const SETUP_FAILED_EVENT = "Phone setup failed.";

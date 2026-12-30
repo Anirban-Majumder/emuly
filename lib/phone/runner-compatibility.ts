@@ -14,12 +14,15 @@ import type { RunnerHealth } from "./runner-update.ts";
  * | Older version, or no version in /health  | SSH installs                          | Install when quiet |
  * | No answer                                | Ask again until the limit, then SSH   | Try at the next pass |
  *
- * - A server never writes its files over a newer finished setup, also when that runner does not answer:
- *   setupScript() then starts the installed files again.
+ * - A server never writes its files over a finished setup with a higher RUNNER_VERSION, also when that runner does not
+ *   answer: setupScript() then starts the installed files again. With equal versions, nothing tells which scripts are newer.
+ *   After a rollback, a newer setup that cannot start any more stays broken for this server. To let this server replace
+ *   it, delete ~/emuly/.setup-done in the codespace (gh codespace ssh) and start the phone again.
  * - Saved choices that this server does not know (null below) never cause an install. A start can still use a runner
  *   of this version or a newer one, because its files came from a server that knew the choices.
- * - /health `play_store` tells which Android image the phone really has. No setup can change it. So the automatic
- *   update skips a phone whose image is not the saved one, and a start uses the phone as it is.
+ * - /health `play_store` tells which Android image the phone really has. No setup can change it. The automatic update
+ *   skips a phone whose image is not the saved one, because its runner works. A start does not refuse it: the user asked
+ *   for the phone, and setup.sh leaves the existing Android and its data as they are.
  */
 
 /** The choices of a phone row that decide what setup installs. */

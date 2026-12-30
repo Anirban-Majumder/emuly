@@ -1,4 +1,4 @@
-import { SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL } from "./phone-lifecycle.ts";
+import { SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_NEWER_FILES_DETAIL, SETUP_STUCK_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL } from "./phone-lifecycle.ts";
 import { BOOT_FAILED_DETAIL, phoneStage, STOP_UNCONFIRMED, type PhoneFacts } from "./phone-stage.ts";
 
 export type BootFailure = {
@@ -10,7 +10,7 @@ export type BootFailure = {
 
 /** The only stored texts that may leave as a reason. */
 const SAFE_REASONS: ReadonlySet<string> =
-  new Set([SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL, BOOT_FAILED_DETAIL, STOP_UNCONFIRMED]);
+  new Set([SETUP_FAILURE_DETAIL, SETUP_GAVE_UP_DETAIL, SETUP_STUCK_DETAIL, SETUP_NEWER_FILES_DETAIL, SETUP_UNKNOWN_CHOICES_DETAIL, BOOT_FAILED_DETAIL, STOP_UNCONFIRMED]);
 const safeReason = (stored: string | null | undefined, generic: string) => stored && SAFE_REASONS.has(stored) ? stored : generic;
 
 export type FailedPhone = PhoneFacts & { codespace_name?: string | null };

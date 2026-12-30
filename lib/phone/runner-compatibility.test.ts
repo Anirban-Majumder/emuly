@@ -104,4 +104,8 @@ test("the Apps update writes the saved screen and Android image, and nothing for
   assert.match(await run({ device_preset: "pixel_9", play_store: 1 }) ?? "", /google_apis_playstore;x86_64'\nEMULY_PRESET=pixel_9\n/);
   assert.match(await run({ device_preset: "generic", play_store: 0 }) ?? "", /google_apis;x86_64'\nEMULY_PRESET=generic\n/);
   assert.equal(await run({ device_preset: "pixel_12" }), undefined);
+
+  const refused = createRunnerUpgrade({ phone: async () => ({ codespace_name: SPACE, device_preset: "pixel_12" }), setup: async () => ({ state: "failed" }),
+    lease: (_id, work) => work(), changed: () => {}, ready: () => {} });
+  await assert.rejects(refused(1, "phone-a"), { status: 409, code: "unknown_phone_settings", message: /cannot update the phone\. The phone still works/ });
 });
