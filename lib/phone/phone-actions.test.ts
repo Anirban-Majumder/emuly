@@ -190,10 +190,18 @@ test("a path with no action cannot run", () => {
   assert.equal(refusalOf({ status: "ok", version: RUNNER_VERSION, capabilities: [] }, ["live_feed"])?.reason, "unsupported");
 });
 
+/** All install options. A suggested way that lost one would install something else and report success. */
+const OPTIONS = { allowDowngrade: true, grantPermissions: true, abi: "x86_64" };
 const REFUSED: [name: string, call: Call, runnerHas: string[], message: string, fix: Record<string, unknown> | undefined][] = [
   ["an upload, with links", ["POST", "app-installs?direct=1", upload], ["urlInstall"],
     "Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
     { method: "POST", path: "/v1/phones/p1/app-installs", body: { source: "url", key: "", url: "<public HTTPS link to the APK>" } }],
+  ["an upload with every option, with links", ["POST", "app-installs?direct=1", { ...upload, ...OPTIONS }], ["urlInstall", "apkInstallFlags"],
+    "Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs", body: { source: "url", key: "", url: "<public HTTPS link to the APK>", ...OPTIONS } }],
+  ["a link with every option, with direct uploads", ["POST", "app-installs", { ...link, ...OPTIONS }], ["apkUpload", "directChunk", "apkInstallFlags"],
+    "Installing from a link is not supported on this phone. Upload the APK file instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs?direct=1", body: { source: "upload", key: "", filename: "<name>.apk", totalBytes: "<APK size in bytes>", ...OPTIONS } }],
   ["an upload, without links", ["POST", "app-installs?direct=1", upload], ["adbPassthrough", "appLaunch"], "Uploading an APK is not supported on this phone.", undefined],
   ["an upload with -g, when a link install cannot take -g", ["POST", "app-installs?direct=1", { ...upload, grantPermissions: true }], ["urlInstall"],
     "Uploading an APK is not supported on this phone.", undefined],
