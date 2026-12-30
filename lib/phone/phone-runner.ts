@@ -70,7 +70,7 @@ export async function revokeDirect(userId: number, phoneId?: string, viewer?: st
   await Promise.race([limit, Promise.allSettled(rows.map(row => links().request({ userId, id: row.id, codespaceName: row.codespace_name }, "/direct/revoke", viewer ? { userId, viewer } : { userId })
     .then(response => response.body?.cancel())))]);
 }
-/** For a runner that stopped or was replaced: the next one can have other features, so its kept report goes too. */
+/** For a runner that stopped or was replaced: the next one can have other features, so its kept report goes too. No Apps call reads a report before the phone is ready, so a start needs no forget. */
 export function closeRunner(userId: number, id: string, codespaceName: string, reason?: string) {
   runnerCapabilities.forget(userId, id);
   links().close({ userId, id, codespaceName }, reason);
