@@ -1208,7 +1208,8 @@ test("the wake check and setup get the saved choices; choices of a newer deploy 
     assert.equal(phone().state, "error");
     assert.equal(phone().state_detail, SETUP_UNKNOWN_CHOICES_DETAIL);
     const logged = f.database.prepare("SELECT message FROM events WHERE phone_id = 'phone-aaaa'").all().map(row => row.message);
-    assert.ok(logged.includes(`${SETUP_UNKNOWN_CHOICES_DETAIL} Emuly stopped the codespace.`), "the log keeps the reason after the next sync");
+    assert.ok(logged.includes(SETUP_UNKNOWN_CHOICES_DETAIL), "the log keeps the reason after the next sync");
+    assert.ok(logged.includes("Phone setup did not finish in 30 minutes. Emuly stopped the codespace."));
   } finally { await f.close(); }
 });
 

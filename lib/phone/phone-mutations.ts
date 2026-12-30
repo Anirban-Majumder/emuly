@@ -288,7 +288,9 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
             await queries.execute({ sql: "UPDATE phones SET state = 'error', state_detail = ? WHERE user_id = ? AND id = ?", args: [reason ?? giveUp.detail, userId, id] });
             states.record({ from: "booting", to: "error", reason: "error", since: current.last_started_at as string | null });
             // The next sync clears state_detail, so the activity log keeps the reason.
-            await event(userId, id, "error", reason ? `${reason} Emuly stopped the codespace.` : giveUp.event, queries);
+            // Its own row: the Log tab shortens a long text to the first sentence.
+            if (reason) await event(userId, id, "error", reason, queries);
+            await event(userId, id, "error", giveUp.event, queries);
             return "gave_up";
           }
           if (status === "failed") {
