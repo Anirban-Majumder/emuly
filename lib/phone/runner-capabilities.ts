@@ -24,7 +24,7 @@ export const sharedCapabilityStore = () => g.__runnerCapabilities ??= createStor
  * Remembers what the runner of each phone can do, so each Apps call (and each 4 MiB upload chunk) does not
  * ask the runner for /health first. A valid limited list is kept too. Another process can update the runner
  * (runner-update.ts), so the caller names what the call `needs`: when a kept report lacks one of them, the
- * runner is asked again before the refusal. Only a call that would be refused pays for that request.
+ * runner is asked again before the refusal. Only a call that names a missing capability pays for that request.
  */
 export function createRunnerCapabilities(health: Health, now: () => number = Date.now, store = createStore()) {
   const { entries } = store;

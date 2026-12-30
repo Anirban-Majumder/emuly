@@ -132,6 +132,12 @@ test("an install can be read, listed and cancelled on a runner that cannot uploa
   assert.ok((await full.call(["GET", `app-installs/${ID}?direct=1`])).body.direct, "a full runner gives the ticket");
 });
 
+test("130-A6: a runner without directChunk is asked once for 20 ticket requests, and never gives a ticket", async () => {
+  const { call, count } = setup(health(EVERY.filter(name => name !== "directChunk")));
+  for (let i = 0; i < 20; i++) assert.equal((await call(["GET", `app-installs/${ID}?direct=1`])).body.direct, undefined);
+  assert.deepEqual([count.health, count.runner, count.tickets], [1, 20, 0]);
+});
+
 test("131-A6: 20 app lists and a 25-chunk upload ask /health once", async () => {
   for (const authKind of ["agent", "session"] as const) {
     const { call, count } = setup(health(EVERY), { authKind });

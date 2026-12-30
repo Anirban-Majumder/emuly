@@ -43,9 +43,10 @@ export function appsRunnerGate<Path extends string, Options>(capabilities: Capab
  * Old runners have no CORS on the direct port, so only a runner with `directChunk` gets one.
  */
 export function directChunkGate<Input extends { userId: number; phoneId: string }, Ticket>(capabilities: Capabilities, direct: (input: Input) => Promise<Ticket>) {
-  const needs = [...needsOf(["apk_upload"]), "directChunk"];
+  const upload = needsOf(["apk_upload"]);
   return async (input: Input): Promise<Ticket | DirectMissing> => {
-    const report = await reportFor(capabilities, input.userId, input.phoneId, needs);
-    return report && needs.every(name => report.capabilities.includes(name)) ? direct(input) : { missing: "old_runner" };
+    const report = await reportFor(capabilities, input.userId, input.phoneId, upload);
+    // Without directChunk the relay works, so that is no refusal and not worth a new /health for each ticket.
+    return report && [...upload, "directChunk"].every(name => report.capabilities.includes(name)) ? direct(input) : { missing: "old_runner" };
   };
 }
