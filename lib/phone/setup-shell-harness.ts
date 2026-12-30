@@ -173,7 +173,9 @@ export function setupHome(t: TestContext, configuration: PhoneConfiguration = "s
   };
 
   return {
-    write, read, shell, stop, hold, release, check,
+    write, read, shell, stop,
+    remove: (file: string) => rmSync(join(home, file)),
+    hold, release, check,
     exists: (file: string) => existsSync(join(home, file)),
     waitForFile: (file: string) => waitFor(file, () => existsSync(join(home, file))),
     processes: () => processes(home),
@@ -182,6 +184,8 @@ export function setupHome(t: TestContext, configuration: PhoneConfiguration = "s
     waitForAsks,
     /** Waits until the run.sh in .pid ends. */
     waitForEnd: () => waitFor("end of run.sh", launchEnded),
+    /** Runs a script that the server made for this phone. A script without files (unknown choices) needs no stubs. */
+    run: (made: string) => shell(made.includes('> "run.sh"') ? withFiles(made, SCRIPTS) : made),
     /** The files of a finished upload, without a run of setup. */
     unpack: (files: Record<string, string> = {}) => {
       write("emuly/.scripts-version", script.match(/echo '([a-f0-9]{16})' > \.scripts-version/)?.[1]);
