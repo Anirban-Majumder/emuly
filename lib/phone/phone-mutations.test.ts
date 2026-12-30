@@ -1173,6 +1173,34 @@ test("a runner that autostart.sh started skips setup over SSH and goes straight 
   } finally { await f.close(); }
 });
 
+test("the wake check and setup get the saved choices; choices of a newer deploy install nothing and say so", async () => {
+  const f = fixture(async () => Response.json({ codespaces: [space("generated-phone-aaaa", "Available")] }));
+  const seen: unknown[] = [];
+  const setup = Object.assign(async (_user: number, _name: string, choices: unknown) => {
+    seen.push(["setup", choices]);
+    return { state: "failed" as const, reason: "unknown_choices" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
+  }, { quickCheck: async (_user: number, _name: string, choices: unknown) => { seen.push(["check", choices]); return false; } });
+  const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context), setup });
+  const start = async (preset: string, playStore: number) => {
+    seen.length = 0;
+    f.database.prepare("DELETE FROM phone_setup_attempts").run();
+    f.database.prepare("UPDATE phones SET device_preset = ?, play_store = ? WHERE id = 'phone-aaaa'").run(preset, playStore);
+    await service.sync(1);
+    for (let i = 0; i < 50 && seen.length < 2; i++) await flush();
+    await flush();
+    return [...seen];
+  };
+  try {
+    f.add("phone-aaaa");
+    const saved = { preset: "pixel_9", playStore: true };
+    assert.deepEqual(await start("pixel_9", 1), [["check", saved], ["setup", saved]]);
+    assert.deepEqual(await start("pixel_12", 0), [["check", null], ["setup", null]]);
+    const phone = f.database.prepare("SELECT state, state_detail FROM phones WHERE id = 'phone-aaaa'").get()!;
+    assert.equal(phone.state, "booting");
+    assert.match(String(phone.state_detail), /does not know this phone's settings.*changed nothing.*10 minutes/);
+  } finally { await f.close(); }
+});
+
 test("Stop waits for the runner before stopping GitHub and ignores a late boot completion", async () => {
   let githubStops = 0;
   const f = fixture(async (url, init) => {

@@ -21,7 +21,7 @@ test("the setup check reports ready, working or failed from the EMULY_* markers 
   const result = execFileSync(process.execPath, ["--conditions=react-server", ...transform,
     "--input-type=module", "--eval", `
       const { createPhoneSetup } = await import(process.argv[1]);
-      const run = (output, code = 0) => createPhoneSetup({ token: async () => "token", exec: async () => ({ output, code }) })(1, "space-a");
+      const run = (output, code = 0) => createPhoneSetup({ token: async () => "token", exec: async () => ({ output, code }) })(1, "space-a", { preset: "generic", playStore: false });
       process.stdout.write(JSON.stringify([
         (await run("EMULY_READY\\n")).state,
         (await run("EMULY_WORKING\\n")).state,
@@ -84,7 +84,7 @@ test("the quick check skips SSH only for a runner with this server's scripts", (
       };
       let asks = 0;
       const late = body => { asks = 0; return async (url, init) => { if (++asks < 3) throw new Error("ECONNREFUSED"); return bridge(body)(url, init); }; };
-      const check = (name, wait, fetcher, pause) => { globalThis.fetch = fetcher; return setup.quickCheck(1, name, wait, pause); };
+      const check = (name, wait, fetcher, pause) => { globalThis.fetch = fetcher; return setup.quickCheck(1, name, { preset: "generic", playStore: false }, wait, pause); };
       process.stdout.write(JSON.stringify([
         await check("space-a", 0, reply(current)),
         await check("space-a", 0, reply({ ...current, scripts: "0000000000000000" })),

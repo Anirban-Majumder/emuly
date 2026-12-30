@@ -1,0 +1,58 @@
+import { DEFAULT_DEVICE_PRESET, devicePreset } from "../shared/device-presets.ts";
+import type { RunnerHealth } from "./runner-update.ts";
+
+/**
+ * One set of rules for a phone start (phone-setup.ts), the Apps update (runner-upgrade.ts) and the automatic
+ * update (runner-update.ts): may this server use the runner that answers, and may it install its own files?
+ *
+ * | Runner that answers                      | Phone start and Apps update           | Automatic update |
+ * |------------------------------------------|---------------------------------------|------------------|
+ * | Same version, same scripts, same key     | Use it                                | Nothing to do    |
+ * | Newer version, same key                  | Use it                                | Leave it         |
+ * | Same or newer, other or no key           | SSH writes the key files only         | Newer: leave it. Same version: SSH writes the key files only |
+ * | Same version, other or no scripts        | SSH installs                          | Install when quiet |
+ * | Older version, or no version in /health  | SSH installs                          | Install when quiet |
+ * | No answer                                | Ask again until the limit, then SSH   | Try at the next pass |
+ *
+ * - A server never writes its files over a newer finished setup, also when that runner does not answer:
+ *   setupScript() then starts the installed files again.
+ * - Saved choices that this server does not know (null below) never cause an install. A start can still use a runner
+ *   of this version or a newer one, because its files came from a server that knew the choices.
+ * - /health `play_store` tells which Android image the phone really has. No setup can change it. So the automatic
+ *   update skips a phone whose image is not the saved one, and a start uses the phone as it is.
+ */
+
+/** The choices of a phone row that decide what setup installs. */
+export type PhoneChoices = { preset: string; playStore: boolean };
+
+/**
+ * The saved choices, or null when a newer deploy saved one that this server does not know.
+ * A legacy row without a value is a standard phone with the generic screen: that was the only kind.
+ */
+export function savedChoices(row: { device_preset?: unknown; play_store?: unknown }): PhoneChoices | null {
+  const preset = row.device_preset ?? DEFAULT_DEVICE_PRESET;
+  const playStore = Number(row.play_store ?? 0);
+  if (typeof preset !== "string" || !devicePreset(preset) || (playStore !== 0 && playStore !== 1)) return null;
+  return { preset, playStore: playStore === 1 };
+}
+
+/**
+ * How the runner's version and files compare with this server's. `scripts` null: the choices are unknown, so only
+ * the version counts. "none": no usable answer, which can be a network failure and proves nothing.
+ */
+export function runnerFit(health: RunnerHealth | null, version: number, scripts: string | null): "current" | "newer" | "outdated" | "none" {
+  if (health?.ok !== true) return "none";
+  if (typeof health.version !== "number") return "outdated";
+  if (health.version > version) return "newer";
+  return health.version === version && (scripts === null || health.scripts === scripts) ? "current" : "outdated";
+}
+
+/** `key`: the expected fingerprint. Undefined skips the check (callers without a key source). */
+export function keyMatches(health: RunnerHealth, key: string | null | undefined) {
+  return key === undefined || (health.key ?? null) === key;
+}
+
+/** True when the phone has the other Android image than the saved one. A runner that does not report it proves nothing. */
+export function imageConflict(health: RunnerHealth, choices: PhoneChoices) {
+  return typeof health.play_store === "boolean" && health.play_store !== choices.playStore;
+}

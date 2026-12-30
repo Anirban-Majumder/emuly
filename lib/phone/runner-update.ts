@@ -8,6 +8,8 @@ export type RunnerHealth = {
   ok?: boolean; version?: number; scripts?: string;
   /** Fingerprint of the runner key the runner loaded (phone/runner/runner-key.mjs). Null or absent: no key. */
   key?: string | null;
+  /** True when the phone's Android image is the Google Play one. */
+  play_store?: boolean;
   busy?: { viewers?: number; links?: number; work?: number; idle_ms?: number };
   /** From runner 81 (phone/runner/host-info.mjs). Null when the runner is not sure. */
   image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null;

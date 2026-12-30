@@ -5,6 +5,7 @@ import { redactSecrets } from "../shared/redact.ts";
 import { waitUntil } from "@vercel/functions";
 import { holdLease, leaseHeld, withLease, independentWork, CoordinationBusyError, type HeldLease } from "../data/coordination.ts";
 import type { SetupResult } from "./phone-setup.ts";
+import { savedChoices, type PhoneChoices } from "./runner-compatibility.ts";
 import { DEFAULT_DEVICE_PRESET, devicePreset } from "../shared/device-presets.ts";
 import { PROVIDER_IDLE_MIN, validIdle } from "../shared/idle.ts";
 import { randomBytes } from "node:crypto";
@@ -16,7 +17,7 @@ import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
 import { createDefinitelyFailed, decideCreation, decideKeep, decidePhoneTransition, decideRequest, decideRunChanges, decideSetupRetry, decideStart, decideStop, isStillBooting,
-  KEEP_MAX_MS, phoneState, requestEvent, SETUP_CHECK_MS, SETUP_FAILED_EVENT, SETUP_FAILURE_DETAIL, SETUP_RETRY_MS, SETUP_STARTED_EVENT, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
+  KEEP_MAX_MS, phoneState, requestEvent, SETUP_CHECK_MS, SETUP_FAILED_EVENT, SETUP_FAILURE_DETAIL, SETUP_RETRY_MS, SETUP_STARTED_EVENT, SETUP_UNKNOWN_CHOICES_DETAIL, START_PENDING_DETAIL, STOP_GRACE_MS, UNCONFIRMED_CREATION_EXPIRY_MS } from "./phone-lifecycle.ts";
 import { candidatePhoneName, PHONE_ID } from "../shared/phone-name.ts";
 import { createDiagnostics, measure, newDiagnosticId } from "../diagnostics/diagnostics.ts";
 import { createStateCounts, stateErrorOf, type StateReason } from "../diagnostics/state-usage.ts";
@@ -64,9 +65,9 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
   userLockWaitMs?: number;
   /** Installs the emulator and runner in an Available codespace. Without it, phones stay booting. */
   /** Starts or checks phone setup. "working" means: ask again later. */
-  setup?: ((userId: number, codespaceName: string, preset?: string, playStore?: boolean) => Promise<"ready" | "working" | SetupResult>) & {
+  setup?: ((userId: number, codespaceName: string, choices: PhoneChoices | null) => Promise<"ready" | "working" | SetupResult>) & {
     /** True when the runner already answers with current scripts, so setup over SSH can be skipped. */
-    quickCheck?: (userId: number, codespaceName: string, waitMs?: number) => Promise<boolean>;
+    quickCheck?: (userId: number, codespaceName: string, choices: PhoneChoices | null, waitMs?: number) => Promise<boolean>;
   };
   collectProgress?: (userId: number, codespaceName: string) => Promise<void>;
   runner?: (userId: number, id: string, path: "/boot" | "/stop" | "/health", body?: Record<string, unknown>) => Promise<Response>;
@@ -232,14 +233,13 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       const attemptId = newDiagnosticId();
       // A phone that was stopped before had a finished setup, so autostart.sh starts its runner.
       let wake = false;
-      let preset = DEFAULT_DEVICE_PRESET;
-      let playStore = false;
+      // Null: a newer deploy saved a choice that this server does not know, so it installs nothing.
+      let choices: PhoneChoices | null = null;
       const attempt = await transaction(database, async queries => {
         const current = await phone(userId, id, queries);
         if (current.state !== "booting" || current.codespace_name !== codespaceName) return;
         wake = current.last_stopped_at !== null;
-        preset = current.device_preset ?? DEFAULT_DEVICE_PRESET;
-        playStore = current.play_store === 1;
+        choices = savedChoices(current);
         const saved = (await queries.execute({ sql: "SELECT attempt, retry_at, failed FROM phone_setup_attempts WHERE phone_id = ?", args: [id] })).rows[0];
         if (!chained && Number(saved?.retry_at ?? 0) > clock()) return;
         const next = Number(saved?.attempt ?? 0) + 1;
@@ -255,12 +255,14 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       });
       if (attempt === undefined) return false;
       let status: "ready" | "working" | "failed";
+      let failure = SETUP_FAILURE_DETAIL;
       try {
         status = await diagnostics.scope(operationId, () => measure("setup_check", async () => {
           // A runner that autostart.sh started answers without SSH; skip the SSH connect.
-          if (await setup.quickCheck?.(userId, codespaceName, wake ? WAKE_CHECK_MS : 0)) return "ready";
-          const result = await setup(userId, codespaceName, preset, playStore);
+          if (await setup.quickCheck?.(userId, codespaceName, choices, wake ? WAKE_CHECK_MS : 0)) return "ready";
+          const result = await setup(userId, codespaceName, choices);
           const state = typeof result === "string" ? result : result.state;
+          if (typeof result !== "string" && result.reason === "unknown_choices") failure = SETUP_UNKNOWN_CHOICES_DETAIL;
           if (state === "failed") throw new Error("Phone setup failed.");
           return state;
         }, { attempt }));
@@ -287,7 +289,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
             return "gave_up";
           }
           if (status === "failed") {
-            await queries.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [SETUP_FAILURE_DETAIL, userId, id] });
+            await queries.execute({ sql: "UPDATE phones SET state_detail = ? WHERE user_id = ? AND id = ?", args: [failure, userId, id] });
             await event(userId, id, "error", SETUP_FAILED_EVENT, queries);
           }
         } else {

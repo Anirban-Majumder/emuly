@@ -16,7 +16,7 @@ import { createRunnerUpdater } from "./runner-update.ts";
 import { runnerKeyFingerprint, runnerSecret } from "./direct-ticket.ts";
 import { getAccessToken } from "../github/github-token.ts";
 import { withLease } from "../data/coordination.ts";
-import { DEFAULT_DEVICE_PRESET } from "../shared/device-presets.ts";
+import { savedChoices } from "./runner-compatibility.ts";
 
 /** The real work behind each scheduler loop. /api/cron (lib/phone/reconcile.ts) runs the same work in one pass. */
 export function schedulerParts(): SchedulerParts {
@@ -40,7 +40,7 @@ export function schedulerParts(): SchedulerParts {
     // A runner with an old key (after EMULY_DIRECT_SECRET changes) gets setup again, which writes the new key.
     keyFingerprint: name => runnerKeyFingerprint(runnerSecret(name)),
     androidIdleMs: phone => runnerAndroidIdleMs(phone.userId, phone.id, phone.codespaceName),
-    install: phone => setup(phone.userId, phone.codespaceName, (phone.devicePreset ?? DEFAULT_DEVICE_PRESET) as Parameters<typeof setup>[2], phone.playStore ?? false),
+    install: phone => setup(phone.userId, phone.codespaceName, savedChoices({ device_preset: phone.devicePreset, play_store: phone.playStore })),
     // The same lease as a user's start, stop and create (phone-mutations.ts), so they never overlap.
     withUserLease: (userId, work) => withLease(database, `phones:${userId}`, work) });
   return {

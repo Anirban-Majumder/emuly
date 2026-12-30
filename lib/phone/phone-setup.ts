@@ -11,6 +11,7 @@ import { AGENT_DEVICE_VERSION } from "../agent-device-version.ts";
 import { collectProgress, measure, progressCursor, diagnosticHealth, diagnosticOperation } from "../diagnostics/diagnostics.ts";
 import { validateStep, type Step } from "../diagnostics/diagnostic-contract.ts";
 import type { RunnerHealth } from "./runner-update.ts";
+import { imageConflict, keyMatches, runnerFit, type PhoneChoices } from "./runner-compatibility.ts";
 import { runnerEventsBypass, runnerEventsFile } from "./runner-events.ts";
 import { env } from "../env.ts";
 import { filesVersion, phoneConfiguration, readSetupFiles, scriptsVersion, setupFiles } from "./phone-setup-files.ts";
@@ -27,7 +28,9 @@ const QUICK_CHECK_PAUSE_MS = 1_000;
 
 export class PhoneSetupError extends Error {}
 export type SetupStatus = "ready" | "working";
-export type SetupResult = { state: SetupStatus | "failed"; cursor: number; progress: Step[]; freshness: "observed" | "unavailable" };
+export type SetupResult = { state: SetupStatus | "failed"; cursor: number; progress: Step[]; freshness: "observed" | "unavailable";
+  /** Why a failed setup changed nothing: this server does not know the phone's saved choices. */
+  reason?: "unknown_choices" };
 
 /** Runs in the codespace in the background, so no connection stays open while Android installs. */
 const RUN = `#!/usr/bin/env bash
@@ -58,15 +61,19 @@ touch .failed
  * One short check-or-start step. It prints EMULY_READY when the runner answers,
  * EMULY_WORKING while setup runs (and starts setup when nothing runs), and
  * exits 1 with a fixed failure marker after a failed run, allowing a later retry.
+ * It never writes over the files of a newer server (rules: runner-compatibility.ts). `preset` null: this server does not
+ * know the phone's choices. The script then holds no files. It writes the keys, uses or starts what is installed,
+ * and prints EMULY_UNKNOWN when that is older than this server.
  */
-export function setupScript(cursor = 0, preset = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
+export function setupScript(cursor = 0, preset: string | null = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
   const uploads = readSetupFiles(setupFiles(phoneConfiguration(playStore)));
-  const files: [string, string][] = [...uploads.map(([file, text]) => [file, Buffer.from(text).toString("base64")] as [string, string]),
+  const files: [string, string][] = preset === null ? [] : [...uploads.map(([file, text]) => [file, Buffer.from(text).toString("base64")] as [string, string]),
     ["runner/ws.cjs", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/index.js")).toString("base64")],
     ["runner/ws.LICENSE", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/LICENSE")).toString("base64")],
     ["device.env", Buffer.from(deviceEnv(preset, playStore)).toString("base64")],
     ["run.sh", Buffer.from(RUN.replace('builtin cd', `export EMULY_DIAGNOSTICS=${diagnosticOperation() ? "1" : "0"}\nexport PH_OPERATION_ID=${diagnosticOperation() ?? "disabled"}\n${agentDeviceExport()}\nbuiltin cd`)).toString("base64")]];
   const writes = files.map(([file, body]) => `mkdir -p "$(dirname "${file}")"\necho '${body}' | base64 -d > "${file}"`);
+  const known = preset !== null;
   const hash = filesVersion(uploads);
   writes.push(`echo '${hash}' > .scripts-version`);
   // A plain shell, not a login shell: the image's rvm profile fails under bash and kills the run.
@@ -81,14 +88,18 @@ ${eventsFile ? `# Push events (runner/events.mjs): the Emuly URL and the phone k
 ${runnerKey ? `# The runner key (runner/runner-key.mjs) goes only through this private SSH input. The runner reads it every 5 s.
 (umask 077 && echo '${Buffer.from(runnerKey).toString("base64")}' | base64 -d > .runner-key.next && mv -f .runner-key.next .runner-key)` : "rm -f .runner-key"}
 # Current means the same runner version and the same file hash. A changed file without a
-# version change still replaces the runner.
+# version change still replaces the runner. A newer runner is ready too: a newer server installed it.
+# The key is not compared: the runner reads the file written above again in 5 s, or at once when a call has another key.
 emuly_current() {
   health=$(curl -fsS http://127.0.0.1:${PORTS.RUNNER}/health 2>/dev/null) || return 1
-  printf '%s' "$health" | grep -q '"version":${RUNNER_VERSION}[,}]' && printf '%s' "$health" | grep -q '"scripts":"${hash}"'
+  answers=$(printf '%s' "$health" | grep -oE '"version":[0-9]+' | head -n 1 | cut -d: -f2)
+  [ "\${answers:-0}" -le ${RUNNER_VERSION} ] || return 0
+  [ "\${answers:-0}" = ${RUNNER_VERSION} ]${known ? ` && printf '%s' "$health" | grep -q '"scripts":"${hash}"'` : ""}
 }
 if emuly_current; then echo EMULY_READY; exit 0; fi
-# A runner from an older build answers health but must be replaced before files are uploaded.
-if curl -fsS http://127.0.0.1:${PORTS.RUNNER}/health >/dev/null 2>&1; then
+${known ? `# A runner from an older build answers health but must be replaced before files are uploaded.
+# Only the answer that was compared counts: a runner that answers a moment later can be a newer one.
+if [ -n "$health" ]; then
   pkill -f "node runner/runner.mjs" 2>/dev/null || true
   if [ -f .pid ]; then kill "$(cat .pid)" 2>/dev/null || true; fi
   rm -f .pid
@@ -98,7 +109,7 @@ if curl -fsS http://127.0.0.1:${PORTS.RUNNER}/health >/dev/null 2>&1; then
     for p in $(ss -ltnpH "sport = :${PORTS.RUNNER}" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do kill "$p" 2>/dev/null || true; done
     for i in $(seq 1 5); do curl -fsS http://127.0.0.1:${PORTS.RUNNER}/health >/dev/null 2>&1 || break; sleep 1; done
   fi
-fi
+fi` : ""}
 # Why the runner is not current: the version and hash it reports. No secrets: health holds none of these.
 emuly_reason() {
   h=$(curl -fsS -m 3 http://127.0.0.1:${PORTS.RUNNER}/health 2>/dev/null | grep -oE '"(version|scripts)":("[^"]*"|[0-9]+)' | tr '\\n' ' ')
@@ -126,7 +137,15 @@ emuly_wait() {
   emuly_reason waiting; echo EMULY_WORKING; exit 0
 }
 emuly_wait
-# Not finished until run.sh ends: a stop in the middle must not let the next autostart trust these files.
+# A newer server finished its setup here, but its runner does not answer: start those files again, never write over them.
+# Without .setup-done that setup stopped half way, so its files do not count.
+installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
+if [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ]; then
+  bash scripts/autostart.sh
+  emuly_wait final
+  emuly_reason kept; echo EMULY_FAILED; exit 1
+fi
+${known ? `# Not finished until run.sh ends: a stop in the middle must not let the next autostart trust these files.
 rm -f .setup-done
 ${writes[0]}
 export EMULY_DIAGNOSTICS=${diagnosticOperation() ? "1" : "0"}
@@ -143,7 +162,7 @@ ph_end
 emuly_wait final
 # Reached only when emuly_wait returns at once: launch-setup.sh left no live .pid to wait on.
 emuly_reason launched
-echo EMULY_WORKING
+echo EMULY_WORKING` : `emuly_reason unknown_choices; echo EMULY_UNKNOWN; exit 1`}
 `;
 }
 
@@ -190,10 +209,10 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
    * No wake ever passed the old check for that reason (0 of 687, 14 to 21 Dec 2026). The bridge does both steps, and
    * it needs no GitHub sign-in check for each ask. Port 8790 stays private: only the owner's token opens it.
    */
-  async function quickCheck(userId: number, codespaceName: string, waitMs = 0,
+  async function quickCheck(userId: number, codespaceName: string, choices: PhoneChoices | null, waitMs = 0,
     pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))) {
     if (!isCodespaceName(codespaceName)) return false;
-    if (!waitMs) return isCurrent(await readHealth(userId, codespaceName), codespaceName);
+    if (!waitMs) return canUse(await readHealth(userId, codespaceName), codespaceName, choices);
     const until = Date.now() + waitMs;
     const done = new AbortController();
     const limit = AbortSignal.any([done.signal, AbortSignal.timeout(waitMs)]);
@@ -203,7 +222,7 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
         try {
           bridge ??= await openPort(await token(userId), codespaceName, limit);
           const health = await healthOf(`${bridge.url}/health`, {});
-          if (isCurrent(health, codespaceName)) return true;
+          if (canUse(health, codespaceName, choices)) return true;
           // A runner with other scripts or an old key cannot become current by itself: only SSH replaces it.
           if (health?.ok === true) return false;
         } catch { /* The codespace has no tunnel yet, or the bridge broke. Ask again until the limit. */ }
@@ -212,12 +231,13 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
       }
     } finally { bridge?.close(); done.abort(); }
   }
-  function isCurrent(health: RunnerHealth | null, codespaceName: string) {
+  /** True when this server can use the runner as it is (rules: runner-compatibility.ts). */
+  function canUse(health: RunnerHealth | null, codespaceName: string, choices: PhoneChoices | null) {
+    const fit = runnerFit(health, RUNNER_VERSION, choices && scriptsVersion(phoneConfiguration(choices.playStore)));
     // A changed EMULY_DIRECT_SECRET leaves the old key on disk; a mismatch sends setup over SSH, which writes the new one.
-    // A newer runner counts as ready: an old deploy (such as the VM scheduler before its redeploy) never installs its older runner.
-    return health?.ok === true && typeof health.version === "number"
-      && (health.version > RUNNER_VERSION || (health.version === RUNNER_VERSION && health.scripts === scriptsVersion("standard")))
-      && (health.key ?? null) === runnerKeyFingerprint(runnerSecret(codespaceName));
+    if (!health || (fit !== "current" && fit !== "newer") || !keyMatches(health, runnerKeyFingerprint(runnerSecret(codespaceName)))) return false;
+    if (choices && imageConflict(health, choices)) console.warn(`[setup] ${codespaceName} has another Android image than the saved one; it starts as it is`);
+    return true;
   }
   /** The runner's GET /health through GitHub's port forward, or null when it does not answer. */
   async function readHealth(userId: number, codespaceName: string): Promise<RunnerHealth | null> {
@@ -235,13 +255,13 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
       return health && typeof health === "object" ? health as RunnerHealth : null;
     } catch { return null; }
   }
-  return Object.assign(async function setupPhone(userId: number, codespaceName: string, preset = DEFAULT_DEVICE_PRESET, playStore = false): Promise<SetupResult> {
+  return Object.assign(async function setupPhone(userId: number, codespaceName: string, choices: PhoneChoices | null): Promise<SetupResult> {
     const secret = await measure("credential_lookup", () => token(userId));
     const runnerKey = runnerSecret(codespaceName);
     const events = runnerEventsFile(codespaceName, { baseUrl: process.env.EMULY_BASE_URL, secret: env.tokenKeys[0], bypass: runnerEventsBypass() });
     let result;
     try {
-      result = await exec({ token: secret, codespaceName, command: "bash --noprofile --norc -s", stdin: setupScript(await progressCursor(), preset, directKeyFile(codespaceName), events, runnerKey, playStore), timeoutMs: 90_000, outputLimit: 32768 });
+      result = await exec({ token: secret, codespaceName, command: "bash --noprofile --norc -s", stdin: setupScript(await progressCursor(), choices?.preset ?? null, directKeyFile(codespaceName), events, runnerKey, choices?.playStore), timeoutMs: 90_000, outputLimit: 32768 });
     } catch (error) {
       throw new PhoneSetupError("Could not reach the codespace. Emuly will retry setup.");
     }
@@ -254,6 +274,7 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
     if (reason && !output.includes("EMULY_READY")) console.warn(`[setup] ${codespaceName} ${reason.slice(13, 240).replace(/[^\w .:=\[\]"-]/g, "_")}`);
     if (result.code === 0 && output.includes("EMULY_READY")) return { state: "ready", ...progress };
     if (result.code === 0 && output.includes("EMULY_WORKING")) return { state: "working", ...progress };
+    if (output.includes("EMULY_UNKNOWN")) return { state: "failed", ...progress, reason: "unknown_choices" };
     return { state: "failed", ...progress };
   }, { collect, quickCheck, readHealth });
 }
