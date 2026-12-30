@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Fix } from "../agent-help.ts";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
-import { formatAppsActionError, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
+import { formatAppsActionError, PANEL_CONTROLS, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
 import type { RunnerReport } from "./runner-capabilities.ts";
 
 /**
@@ -50,9 +50,9 @@ export type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason
  * - unsupported: a current runner does not have it, so an update adds nothing.
  * - unknown: no usable report, whatever version it names. That is no permission, and it is no proof that the feature is missing.
  */
-export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[], serverVersion: number = RUNNER_VERSION): Refusal | undefined {
+export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[]): Refusal | undefined {
   if (!report || report.status === "failed") return { action: actions[0]!, reason: "unknown" };
-  const old = report.version === null || report.version < serverVersion;
+  const old = report.version === null || report.version < RUNNER_VERSION;
   if (report.status === "incomplete") return { action: actions[0]!, reason: old ? "outdated" : "unknown" };
   const action = actions.find(name => PHONE_ACTIONS[name].needs.some(need => !report.capabilities.includes(need)));
   return action && { action, reason: old ? "outdated" : "unsupported" };
@@ -92,12 +92,9 @@ export function refusalError(refusal: Refusal, call: RefusedCall): FormattedPhon
   return alternative && call.agent ? { ...error, body: { ...error.body, fix: alternative.fix } } : error;
 }
 
-/** The actions with a control in the Apps panel. */
-export const PANEL_ACTIONS = ["open", "url_install", "apk_upload"] as const satisfies readonly PhoneAction[];
-
 /** The panel controls that this runner cannot serve, with the same error that a click would get. Undefined: none. */
 export function unavailableControls(id: string, report: RunnerReport | null): UnavailableControls | undefined {
-  const entries = PANEL_ACTIONS.flatMap(action => {
+  const entries = PANEL_CONTROLS.flatMap((action: PhoneAction) => {
     const refusal = refusalOf(report, [action]);
     // Unknown locks no control: the server decides again on the click, and a short fault must not need a refresh.
     return refusal && refusal.reason !== "unknown" ? [[action, refusalError(refusal, { id, report, actions: [action], agent: false }).body] as const] : [];

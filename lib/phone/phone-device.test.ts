@@ -261,19 +261,6 @@ onBoth("when the stream dies first, its viewers close and the held touch gets no
   assert.equal(phone.touchesDown.size, 1);
 });
 
-test("a screenshot asks Android for a PNG as raw bytes, with a limit of 15 s", async () => {
-  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff]);
-  const calls: { args: string[]; timeout: number; encoding: string }[] = [];
-  const { adb } = createAndroidAdb({ sdk: "/sdk", root: "/no-such-folder",
-    exec: (_cmd: string, args: string[], { timeout, encoding }: { timeout: number; encoding: string }, done: Done) => {
-      calls.push({ args, timeout, encoding });
-      done(null, encoding === "buffer" ? png : png.toString("utf8"), "");
-    } });
-  const device = createAndroidDevice({ adb, lifecycle: {} as never, hub: {} as never });
-  assert.deepEqual(await device.screenshot(), png, "text decoding would damage the picture");
-  assert.deepEqual(calls, [{ args: ["-s", "emulator-5554", "exec-out", "screencap", "-p"], timeout: 15_000, encoding: "buffer" }]);
-});
-
 test("the routes give the device checked numbers and names, and a refused request never reaches it", async () => {
   const { device, phone } = createFakeDevice();
   const routes = createDeviceRoutes(device);

@@ -1,5 +1,6 @@
 import type { DirectMissing } from "./direct-stream.ts";
-import { appsActions, needsOf, refusalError, refusalOf, unavailableControls, PANEL_ACTIONS, type PhoneAction } from "./phone-actions.ts";
+import { appsActions, needsOf, refusalError, refusalOf, unavailableControls, type PhoneAction } from "./phone-actions.ts";
+import { PANEL_CONTROLS } from "./phone-response.ts";
 import type { RunnerReport } from "./runner-capabilities.ts";
 
 export type Capabilities = { report(userId: number, id: string, needs: readonly string[]): Promise<RunnerReport> };
@@ -24,7 +25,7 @@ export async function checkActions(capabilities: Capabilities, userId: number, i
  */
 export const appsCheck = (capabilities: Capabilities) => async (userId: number, id: string, path: string, options: Json, { agent, panel }: AppsCaller) => {
   const actions = appsActions(path, options?.json);
-  const report = await reportFor(capabilities, userId, id, needsOf(panel ? [...actions, ...PANEL_ACTIONS] : actions));
+  const report = await reportFor(capabilities, userId, id, needsOf(panel ? [...actions, ...PANEL_CONTROLS] : actions));
   const refusal = refusalOf(report, actions);
   return { refused: refusal && refusalError(refusal, { id, report, actions, json: options?.json, agent }), unavailable: panel ? unavailableControls(id, report) : undefined };
 };
