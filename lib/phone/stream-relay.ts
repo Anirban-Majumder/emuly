@@ -19,8 +19,8 @@ export const RELAY_DEADLINE_MS = 280_000;
 export const FEED_CLIENT_MAX_PAYLOAD = 16_384;
 
 type FeedTarget = { userId: number; id: string; sessionId?: string; query: URLSearchParams; deadlineMs?: number;
-  /** What the runner must support. The agent feed names `live_feed`: an older runner ignores control=0 and takes input. */
-  needs?: readonly PhoneAction[] };
+  /** What the runner must support. The agent feed names `live_feed`: an older runner ignores control=0 and takes input. The browser feed names none. */
+  needs: readonly PhoneAction[] };
 
 /** The runner cannot serve this feed. `refusal` is the reply before the upgrade. */
 export class FeedRefused extends Error {
@@ -55,7 +55,7 @@ export async function relayStream(target: FeedTarget) {
 export async function openFeed({ userId, id, sessionId, query, deadlineMs, needs }: FeedTarget) {
   // runnerStream checks the owner. It opens no socket to the runner yet.
   const lease = await runnerStream(userId, id, sessionId);
-  const refusal = needs && await checkActions(runnerCapabilities, userId, id, needs);
+  const refusal = needs.length ? await checkActions(runnerCapabilities, userId, id, needs) : undefined;
   if (refusal) { lease.release(); throw new FeedRefused(refusal); }
   const connection = new WebSocket(`${lease.url}?${query}`, { headers: lease.headers, followRedirects: false,
     handshakeTimeout: 15_000, maxPayload: 8 * 1024 * 1024, perMessageDeflate: false });

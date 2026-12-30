@@ -95,7 +95,7 @@ test("no key and another user's phone are refused before the feature check", asy
 
 test("the browser relay does not ask for the agent feed", async () => {
   reset(old);
-  await relayStream({ userId: 1, id: "mine", query: new URLSearchParams() });
+  await relayStream({ userId: 1, id: "mine", query: new URLSearchParams(), needs: [] });
   assert.deepEqual([count.health, count.sockets], [0, 1]);
 });
 

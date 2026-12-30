@@ -18,5 +18,5 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (crossOrigin(request, "session", { requireOrigin: true })) return new Response(null, { status: 403 });
   const ticket = await takeSharedStreamTicket(asyncDb(), url.searchParams.get("ticket") ?? "", id, origin, request.headers.get("cookie") ?? "");
   if (!ticket) return new Response(null, { status: 403 });
-  return relayStream({ userId: ticket.userId, id, sessionId: ticket.sessionId, query: browserFeedQuery(url.searchParams), deadlineMs: RELAY_DEADLINE_MS });
+  return relayStream({ userId: ticket.userId, id, sessionId: ticket.sessionId, query: browserFeedQuery(url.searchParams), deadlineMs: RELAY_DEADLINE_MS, needs: [] });
 }
