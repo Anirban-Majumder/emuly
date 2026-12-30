@@ -43,7 +43,7 @@ test("Android that answers clears an old failure, and a new runner learns ready 
 test("an answer from before a stop does not make a stopped phone ready", async () => {
   const device = createDeviceState();
   device.set("ready");
-  let answer = (_: boolean) => {};
+  let answer: (up: boolean) => void = () => {};
   const slow = device.read(() => new Promise(done => { answer = done; }));
   device.set("stopping"); device.set("stopped");
   answer(true); await slow;
