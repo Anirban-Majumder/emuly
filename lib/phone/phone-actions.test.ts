@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
+import { CAPABILITIES } from "../../phone/runner/health.mjs";
 import { appsActions, PHONE_ACTIONS, refusalOf, type PhoneAction } from "./phone-actions.ts";
 import { appsCheck, directChunkGate } from "./apps-runner-gate.ts";
 import { createPhoneAppsApi } from "./phone-apps-api.ts";
@@ -68,6 +69,10 @@ const ROWS: [PhoneAction, Call, string, string[]][] = [
   ["file_fetch", ["GET", "file-fetches"], "fileFetch", ["fileFetch"]],
 ];
 const NOTHING = { runner: 0, tickets: 0, claims: 0, releases: 0, quota: 0 };
+
+test("this server's own runner can do every action in the map, and gets direct chunks", () => {
+  assert.deepEqual(EVERY.filter(name => !(CAPABILITIES as readonly string[]).includes(name)), []);
+});
 
 test("the rows below cover each Apps action in the map", () => {
   assert.deepEqual([...new Set(ROWS.map(row => row[0]))].sort(), Object.keys(PHONE_ACTIONS).filter(name => name !== "live_feed" && name !== "installs").sort());

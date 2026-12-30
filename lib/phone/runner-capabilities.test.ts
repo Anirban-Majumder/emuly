@@ -174,8 +174,11 @@ test("130-A4: a removed feature passes for at most the TTL, counted from the req
   assert.deepEqual(await listOf(runner.cache, 7, "p1", ["fileFetch"]), ["apkUpload"]);
 });
 
-test("130-A4: every caller in a process gets the same store", () => {
-  assert.equal(sharedCapabilityStore(), sharedCapabilityStore());
+test("130-A4: a second copy of the module, as Next loads it, gets the same store", async () => {
+  const path = "./runner-capabilities.ts?copy";
+  const copy = await import(path) as { sharedCapabilityStore: typeof sharedCapabilityStore };
+  assert.notEqual(copy.sharedCapabilityStore, sharedCapabilityStore);
+  assert.equal(copy.sharedCapabilityStore(), sharedCapabilityStore());
 });
 
 test("130-A4: with one store, a forget from Apps clears the entry of the stream tickets", async () => {
@@ -187,6 +190,10 @@ test("130-A4: with one store, a forget from Apps clears the entry of the stream 
   apps.cache.forget(7, "p1");
   assert.deepEqual(await listOf(stream.cache, 7, "p1"), []);
   assert.equal(stream.calls, 1);
+  await listOf(apps.cache, 7, "p2");
+  apps.cache.forget(7, "p1");
+  await listOf(apps.cache, 7, "p2");
+  assert.equal(apps.calls, 2, "another phone of this user keeps its entry");
 });
 
 test("130-A4: an answer that was on its way during a forget is not kept", async () => {

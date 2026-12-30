@@ -99,7 +99,7 @@ test("the browser relay does not ask for the agent feed", async () => {
   assert.deepEqual([count.health, count.sockets], [0, 1]);
 });
 
-test("130-A4: closing a runner forgets what it could do, for that phone only", async () => {
+test("130-A4: closing a runner forgets what it could do", async () => {
   reset(old);
   await runnerCapabilities.report(1, "mine");
   closeRunner(1, "mine", "space-mine");
