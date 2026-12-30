@@ -400,8 +400,8 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     <p>Daily {quotaLimit}upload limit reached. Ask your agent to install it: it has no limit.</p>
     <CopyButton text={quotaPrompt} label="Copy prompt" toast="Prompt copied. Paste it into your coding agent" />
   </div>;
-  // Both reads fail alike when the phone does not answer: say it once.
-  const errorBox = error && error !== inventoryError?.message && <div className={s.alert} role="alert">
+  // Both reads fail alike when the phone does not answer: say it once. A failed install keeps its own box, with the retry.
+  const errorBox = error && (pending.current || error !== inventoryError?.message) && <div className={s.alert} role="alert">
     <p>{error}</p>
     {pending.current && <Button type="button" tiny variant="ghost" disabled={!ready || busy} onClick={() => { void install(undefined, true); }}>Retry connection</Button>}
   </div>;
