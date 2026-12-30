@@ -18,13 +18,13 @@
  * Write a line to $HOME/calls for each thing that a test must count.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { pathToFileURL } from "node:url";
 import { PORTS } from "../../phone/runner/contracts.mjs";
+import { setupScript } from "./phone-setup.ts";
 import type { PhoneConfiguration } from "./phone-setup-files.ts";
 
 // The image comes from device.env, as in the real setup.sh. A held step waits about 15 s at most, so it also ends without a clean-up.
@@ -56,21 +56,6 @@ cat "$HOME/health" 2>/dev/null || exit 7`,
   // 75 tries of 1 s become about 3 s.
   sleep: "exec /usr/bin/sleep 0.02",
 };
-
-let scripts: Record<PhoneConfiguration, string> | undefined;
-/** The real setup scripts. phone-setup.ts needs type transformation, so another process makes them (see phone-setup.test.ts). */
-function generatedScripts() {
-  const transform = "--experimental-transform-types";
-  return scripts ??= JSON.parse(execFileSync(process.execPath, ["--conditions=react-server",
-    ...execFileSync(process.execPath, ["--help"], { encoding: "utf8" }).includes(transform) ? [transform] : [],
-    "--input-type=module", "--eval", `
-      const { setupScript } = await import(process.argv[1]);
-      const script = playStore => setupScript(0, undefined, undefined, undefined, undefined, playStore);
-      process.stdout.write(JSON.stringify({ standard: script(false), playStore: script(true) }));
-    `, pathToFileURL(resolve("lib/phone/phone-setup.ts")).href], {
-    encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
-  })) as Record<PhoneConfiguration, string>;
-}
 
 const PAYLOAD = /echo '([A-Za-z0-9+/=]*)' \| base64 -d > "([^"]+)"\n/g;
 
@@ -122,7 +107,7 @@ async function waitFor(what: string, done: () => boolean) {
 
 /** A new home. The end of the test removes it and its processes, also after a failure or a timeout. */
 export function setupHome(t: TestContext, configuration: PhoneConfiguration = "standard") {
-  const script = withFiles(generatedScripts()[configuration], SCRIPTS);
+  const script = withFiles(setupScript(0, undefined, undefined, undefined, undefined, configuration === "playStore"), SCRIPTS);
   const home = mkdtempSync(join(tmpdir(), "emuly-setup-"));
   homes.add(home);
   t.after(() => remove(home));
