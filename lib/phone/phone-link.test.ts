@@ -70,6 +70,17 @@ test("Apps transports binary chunks unchanged through forwarding and bridge, pre
   }
 });
 
+test("an Apps reply that is not JSON is a connection fault, not an old runner", async () => {
+  const links = createEmulyLinks({ token: async () => "synthetic", tunnel: async () => { throw new Error("unexpected tunnel"); },
+    fetch: async url => String(url).endsWith("/health") ? Response.json({ ok: true })
+      : new Response("<html>Bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } }) });
+  try {
+    const response = await links.apps(phone, "/apps", { method: "GET" });
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).error, "connection_unavailable");
+  } finally { links.close(phone); }
+});
+
 test("private forwarding keeps tokens server-side, refuses redirects, and falls back to one reusable bridge", async () => {
   let opens = 0, closes = 0, probes = 0, requests = 0;
   const server = createServer((req, res) => {

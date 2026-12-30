@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentStreamApi, runnerFeedQuery } from "./agent-stream-api.ts";
+import { createRunnerCapabilities } from "./runner-capabilities.ts";
 
 const READY = { id: "ph_a", state: "running", android_state: "ready", codespace_name: "phone-a", android_started_at: "2026-12-08T10:00:00Z" };
 const AGENT = { id: 7, login: "fixture", authKind: "agent" as const, agentKeyId: 3 };
@@ -11,7 +12,10 @@ function setup({ identity = AGENT, stored = READY, capabilities = ["agentStream"
   const api = createAgentStreamApi({
     user: async () => identity,
     phone: async (_userId, id) => stored && id === stored.id ? stored as never : undefined,
-    capabilities: { get: async () => { calls.health++; return capabilities; }, forget: () => { capabilities = fresh ?? capabilities; } },
+    capabilities: createRunnerCapabilities(async () => {
+      const answer = calls.health++ ? fresh ?? capabilities : capabilities;
+      return Response.json({ ok: true, capabilities: answer });
+    }),
     direct: async input => { calls.direct.push(input); return direct ? { url: "wss://phone-a-8791.app.github.dev/agent?ticket=t" } : undefined; },
     baseUrl: () => base,
     action: call => { calls.actions.push(call); },
@@ -61,12 +65,14 @@ test("the route refuses: no key 401, a cookie session 403, bad body 400, unknown
   assert.equal((await old.json()).error, "runner_update_required");
 });
 
-test("a cached answer from before a runner update is asked again once; a current runner costs one read", async () => {
+test("a cached answer from before a runner update is asked again once; a current runner costs one read for 20 tickets", async () => {
   const updated = setup({ capabilities: ["directStream"], fresh: ["directStream", "agentStream"] });
+  assert.equal((await updated.api.ticket(post(), "ph_a")).status, 503);
+  assert.equal(updated.calls.health, 1, "a fresh answer is not asked twice");
   assert.equal((await updated.api.ticket(post(), "ph_a")).status, 200);
   assert.equal(updated.calls.health, 2);
   const current = setup();
-  await current.api.ticket(post(), "ph_a");
+  for (let ticket = 0; ticket < 20; ticket++) await current.api.ticket(post(), "ph_a");
   assert.equal(current.calls.health, 1);
 });
 
@@ -84,4 +90,20 @@ test("a missing body, or a JSON content type with an empty body, means the defau
   const response = await api.ticket(request, "ph_a");
   assert.equal(response.status, 200);
   assert.equal((await response.json()).quality, "bot");
+});
+
+test("the live feed gives the three feature answers, and no ticket or activity row for a refusal", async () => {
+  for (const [health, status, error] of [
+    [() => Response.json({ ok: true, version: 100_000, capabilities: [] }), 422, "unsupported_action"],
+    [() => Response.json({ ok: true, version: 1, capabilities: [] }), 503, "runner_update_required"],
+    [() => new Response("", { status: 502 }), 502, "connection_unavailable"],
+    [() => { throw new Error("no route"); }, 502, "connection_unavailable"],
+  ] as [() => Response, number, string][]) {
+    let done = 0;
+    const api = createAgentStreamApi({ user: async () => AGENT, phone: async () => READY as never, capabilities: createRunnerCapabilities(async () => health()),
+      direct: async () => { done++; return undefined; }, baseUrl: () => "https://emuly.example", action: () => { done++; } });
+    const reply = await api.ticket(post({ control: false }), "ph_a");
+    const body = await reply.json() as { error: string; message: string };
+    assert.deepEqual([reply.status, body.error, Object.keys(body), done], [status, error, ["error", "message"], 0]);
+  }
 });

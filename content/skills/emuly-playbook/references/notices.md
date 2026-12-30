@@ -24,6 +24,7 @@ an `update` or `network_hint` field, or when a call returns `runner_update_requi
 - **Phone runner.** An error `runner_update_required` means the phone has an old runner.
   Send `POST /v1/phones/<id>/apps/update` and repeat it until it returns `{"status":"ready"}`, then retry.
   The error message says the same. If the update fails, stop the phone and start it again.
+  `unsupported_action` is different: the runner is current, so do not update it.
 
 ## A newer Emuly server (self-hosted Emuly only)
 

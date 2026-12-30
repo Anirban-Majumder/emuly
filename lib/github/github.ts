@@ -1,3 +1,4 @@
+import { PHONE_HOST } from "../shared/phone-config.ts";
 /*
  * One GitHub account per Emuly user — on purpose.
  *
@@ -91,7 +92,7 @@ export type Machine = { name: string; display_name: string; cpus: number; memory
  * Every phone uses 4 cores, 16 GB RAM and 32 GB storage. Free and Pro personal accounts only
  * offer 2-core and 4-core machines, and the emulator is too slow on 2 cores (measured 2026-10-30).
  */
-export const PHONE_MACHINE: Machine = { name: "standardLinux32gb", display_name: "4-core", cpus: 4, memory_in_bytes: 16 * 1024 ** 3 };
+export const PHONE_MACHINE: Machine = { name: "standardLinux32gb", display_name: `${PHONE_HOST.cores}-core`, cpus: PHONE_HOST.cores, memory_in_bytes: PHONE_HOST.memoryGB * 1024 ** 3 };
 const STANDARD_MACHINES: Machine[] = [PHONE_MACHINE];
 export type CreateCodespace = {
   repository_id: number;

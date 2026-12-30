@@ -16,12 +16,15 @@ import { createInstallNotifier } from "./install-notifier.mjs";
 import { createLinksNotifier, linksSummary } from "./links-notifier.mjs";
 import { liveQualities, qualities } from "./scrcpy-protocol.mjs";
 import { createApps, CHUNK_SIZE } from "./apps.mjs";
+import { createAdbSlot, createAndroidAdb } from "./android-adb.mjs";
+import { createAndroidDevice } from "./android-device.mjs";
+import { createAndroidLifecycle } from "./android-lifecycle.mjs";
 import { startAgentDeviceProxy } from "./agent-device-proxy.mjs";
-import { pullSize, ADB_DOWNLOAD_MAX_BYTES, ADB_FILES_MAX, ADB_OUTPUT_MAX_BYTES, ADB_UPLOAD_MAX_BYTES,
+import { pullSize, ADB_DOWNLOAD_MAX_BYTES, ADB_FILES_MAX, ADB_UPLOAD_MAX_BYTES,
   adbArguments, adbTimeout, isDownload, isScreencap, planInputText } from "./adb-protocol.mjs";
 import { AppError } from "./apk-download.mjs";
 import { createAdbReplay } from "./adb-replay.mjs";
-import { HttpError, createKeyedAdb, createTextRoute, idempotencyKey } from "./routes.mjs";
+import { HttpError, bootOptions, createDeviceRoutes, createKeyedAdb, idempotencyKey } from "./routes.mjs";
 import { createFileFetches } from "./file-fetch.mjs";
 import { createLinks } from "./links.mjs";
 import { createEgress } from "./egress.mjs";
@@ -30,10 +33,10 @@ import { createDirectServer } from "./direct-server.mjs";
 import { createRunnerKey } from "./runner-key.mjs";
 import { createSystemWrite } from "./system-write.mjs";
 import { createHostInfo } from "./host-info.mjs";
+import { healthReply, installedImage } from "./health.mjs";
 import { RELAY_MAX_PAYLOAD } from "./links-protocol.mjs";
-import { EMULATOR_SERIAL, PORTS, RUNNER_VERSION } from "./contracts.mjs";
+import { PORTS, RUNNER_VERSION } from "./contracts.mjs";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdtemp, open, readFile, readdir, rm, stat } from "node:fs/promises";
@@ -45,71 +48,41 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Written by the server's setup. The server compares it to skip SSH on a wake.
 const SCRIPTS_VERSION = await readFile(join(ROOT, ".scripts-version"), "utf8").then(text => text.trim(), () => "unknown");
 const SDK = process.env.SDK_DIR ?? "/opt/android-sdk";
-const ADB = join(SDK, "platform-tools", "adb");
-const SERIAL = EMULATOR_SERIAL;
+const { ADB, SERIAL, run, adb, adbCapture, script, booted } = createAndroidAdb({ sdk: SDK, root: ROOT });
+const adbSlot = createAdbSlot();
 // Second lock on this port, after GitHub port privacy. See runner-key.mjs for its exact limits.
 const runnerKey = createRunnerKey({ file: join(ROOT, ".runner-key") });
 // Image version and free disk for /health (docs/phone-image-versioning.md).
 const hostInfo = createHostInfo({ log: message => console.log(message) });
 await runnerKey.load();
 const PORT = Number(process.env.RUNNER_PORT ?? PORTS.RUNNER);
-let lifecycle = Promise.resolve();
-let boot;
-let stopping;
-/** True once the cached stop has finished. A boot then clears it, so the next stop runs again. */
-let stopSettled = false;
-/** True when a boot came while the cached stop still ran. The stop then drops its cache as it ends. */
-let bootDuringStop = false;
-const STOP_ANSWER_MS = 80_000;
 // Busy work for GET /health: the server updates a running runner only when nothing uses it.
-let lifecycleWork = 0;
 let requestsInFlight = 0;
 let lastRequestAt = Date.now();
-function exclusive(work) {
-  lifecycleWork++;
-  const result = lifecycle.then(work).finally(() => { lifecycleWork--; });
-  lifecycle = result.catch(() => {});
-  return result;
-}
-
-function run(cmd, args, { timeout = 60_000, binary = false, env = process.env, signal } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout, env, signal, maxBuffer: 64 * 1024 * 1024, encoding: binary ? "buffer" : "utf8" },
-      (error, stdout, stderr) => error ? reject(Object.assign(error, { stdout, stderr })) : resolve(stdout));
-  });
-}
-const adb = (args, options) => run(ADB, ["-s", SERIAL, ...args], options);
-const script = (name, args = []) => run("bash", [join(ROOT, "scripts", name), ...args], { timeout: 600_000 });
-let adbBusy = false;
-/** /adb calls that run uiautomator now. A /ui dump at the same time fails: reason adb_dump. */
-let adbDumps = 0;
-
-/** Run one caller-supplied adb call. A non-zero exit is data, not a transport failure. */
-function adbCapture(args, { timeout, binary }) {
-  return new Promise((resolve, reject) => {
-    execFile(ADB, ["-s", SERIAL, ...args], { timeout, maxBuffer: ADB_OUTPUT_MAX_BYTES, encoding: binary ? "buffer" : "utf8" },
-      (error, stdout, stderr) => {
-        if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          return reject(new HttpError(413, "adb output was larger than 5 MB. Narrow the command.", true));
-        }
-        if (error?.killed) return reject(new HttpError(504, `adb timed out after ${Math.round(timeout / 1000)} s. The command may have run.`, "unknown"));
-        if (error?.code === "ENOENT") return reject(new HttpError(503, "adb is not available in this codespace.", false));
-        resolve({ exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0,
-          stdout, stderr: Buffer.isBuffer(stderr) ? stderr.toString("utf8") : stderr });
-      });
-  });
-}
-
-async function booted() {
-  try { return (await adb(["shell", "getprop", "sys.boot_completed"], { timeout: 5000 })).trim() === "1"; }
-  catch { return false; }
-}
-
-function int(value) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0 || n > 10000) throw new HttpError(400, "bad number");
-  return String(n);
-}
+// The parts below are made later in this file. A boot or stop comes only from a request, so they exist then.
+const lifecycle = createAndroidLifecycle({ root: ROOT, script, booted,
+  // A new emulator makes every open scrcpy session invalid.
+  beforeBoot: () => device.closeViewers(),
+  afterBoot: async () => {
+    apps.resume();
+    talkback.reset();
+    // A new emulator has no adb reverse rules. Put back the links of this runner.
+    await links.reapply();
+    await applyUdpRules().catch(() => {});
+    // Saved CA certs live in a tmpfs on the phone, so each boot puts them back (system-write.mjs).
+    await system.apply().catch(error => console.log(`system: CA certs not applied: ${error.status ? error.message : "error"}`));
+  },
+  prepareStop: () => apps.stop(),
+  beforeStop: () => {
+    device.closeViewers();
+    for (const client of streams.clients) client.close();
+    direct.revoke();
+    links.clear();
+  },
+  onBoot: (ok, attempt, note) => {
+    if (attempt) void events.send(ok ? "boot.ready" : "boot.failed", { attempt, ...(note ? { note } : {}) });
+  },
+});
 
 async function readBody(req, limit = 1_000_000) {
   const chunks = [];
@@ -232,15 +205,14 @@ function fileDigest(path) {
 async function adbRoute(req, ticket, key) {
   // TODO: let `exec-out screencap` run while another command runs. It only reads the screen.
   // Busy refusals were 362 on 4 and 5 Dec, mostly screenshots, and each one made the agent retry.
-  if (adbBusy) throw new HttpError(409, "Another adb command is running. Retry when it finishes.", false);
+  const release = adbSlot.take();
   let directory;
-  adbBusy = true;
   try {
     const request = await readAdbRequest(req, ticket);
     directory = request.directory;
     if (!directory && isDownload(request.args)) directory = await mkdtemp(join(tmpdir(), "emuly-adb-"));
     const dump = request.args.some(arg => /\buiautomator\b/.test(String(arg)));
-    if (dump) adbDumps++;
+    const endDump = dump ? adbSlot.startDump() : undefined;
     const work = () => keyedAdb(key, request, async () => {
       if (/\binput\b/.test(request.args.join(" ")) || request.args[0] === "text") touchedAt = Date.now();
       const observed = recorder.observeInput(request.args);
@@ -255,13 +227,13 @@ async function adbRoute(req, ticket, key) {
       return result;
     });
     try { return await (usesUiAutomation(request.args) ? liveUi.hold(work) : work()); }
-    finally { if (dump) adbDumps--; if (!isScreencap(request.args)) screenChanged(); }
+    finally { endDump?.(); if (!isScreencap(request.args)) screenChanged(); }
   } catch (error) {
     // A request that did not parse did not run.
     if (error instanceof HttpError) error.ran ??= false;
     throw error;
   } finally {
-    adbBusy = false;
+    release();
     if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -288,7 +260,7 @@ async function runAdb(request, directory) {
     }
     // Same capture as GET /screenshot, so calls within 1 s of each other share one screencap.
     if (isScreencap(request.args)) {
-      try { return { png: await screenshot() }; }
+      try { return { png: await device.screenshot() }; }
       catch (error) { throw new HttpError(502, String(error?.message ?? error).slice(0, 200) || "adb screenshot failed.", true); }
     }
     const args = request.args.map(item => {
@@ -349,27 +321,18 @@ const events = createEvents({ file: join(ROOT, ".events"), log: message => conso
 const notifier = createInstallNotifier({
   send: (view, isStale) => events.send("install.state", { seq: view.seq, operation: view }, { stale: isStale }),
 });
-const apps = await createApps({ root: join(ROOT, "data", "app-installs"), sdk: SDK, run, adb, exclusive, booted, onChange: view => notifier.notify(view) });
+const apps = await createApps({ root: join(ROOT, "data", "app-installs"), sdk: SDK, run, adb, exclusive: lifecycle.exclusive, booted, onChange: view => notifier.notify(view) });
 
-/** Waits up to 60 s for the agent's adb slot, then holds it, so a fetch push and an agent adb call never overlap. */
-async function withAdbSlot(work) {
-  for (const until = Date.now() + 60_000; adbBusy;) {
-    if (Date.now() > until) throw new AppError(409, "adb_busy", "Another adb command ran for too long. Retry the fetch.");
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  adbBusy = true;
-  try { return await work(); } finally { adbBusy = false; }
-}
 // File fetch (file-fetch.mjs): a public HTTPS file goes from the internet to the phone with no stop on the way.
 // The dest passed fetchDest(): plain characters only, so it is safe inside the device shell quotes below.
 const fetches = await createFileFetches({ root: join(ROOT, "data", "file-fetches"), booted,
-  exists: dest => withAdbSlot(async () => {
+  exists: dest => adbSlot.wait(async () => {
     const result = await adbCapture(["shell", `test -e '${dest}' && echo yes || echo no`], { timeout: 15_000 });
     const answer = result.stdout.trim();
     if (answer !== "yes" && answer !== "no") throw new AppError(502, "phone_check_failed", "The phone did not answer the file check.");
     return answer === "yes";
   }),
-  push: (local, dest) => withAdbSlot(async () => {
+  push: (local, dest) => adbSlot.wait(async () => {
     const result = await adbCapture(["push", local, dest], { timeout: 300_000 });
     if (result.exitCode === 0) return;
     const text = `${result.stderr} ${result.stdout}`;
@@ -441,55 +404,34 @@ void linksNotifier.check();
 // A new runner has no links, so any reverse rule on the phone is left from the last runner.
 void links.sweep().catch(() => {});
 
-let bootAttempt;
 // A Google Play phone (docs/play-store-plan.md) runs a production image: no su and no adb root.
 // setup.sh writes the image into the AVD config.ini, so this needs no adb and works before boot.
 // Only a successful read is cached: a missing config.ini (AVD not made yet) must not fix the answer at false.
-let playStoreCache;
-async function playStoreImage() {
-  playStoreCache ??= readFile(`${process.env.HOME}/.android/avd/t.avd/config.ini`, "utf8")
-    .then(text => /^image\.sysdir\.1\s*=.*google_apis_playstore/m.test(text));
-  return playStoreCache.catch(() => { playStoreCache = undefined; return false; });
+/** @type {import("./health.mjs").InstalledImage} */
+let image = {};
+async function phoneImage() {
+  if (image.playStore === undefined) image = await readFile(`${process.env.HOME}/.android/avd/t.avd/config.ini`, "utf8").then(installedImage, () => ({}));
+  return image;
 }
+const playStoreImage = async () => (await phoneImage()).playStore === true;
 async function requireRoot(feature) {
   if (await playStoreImage()) throw new HttpError(409, `${feature} needs root. This is a Google Play phone, which has no root. Use a phone without Google Play.`);
 }
 
 // The background stop and boot of POST /system/writable.
 let systemRestart;
-// What boot.sh's empty home screen check did on the last boot: "restarted" or "still_missing", else
-// undefined. boot.sh explains the race. Emuly writes it into the phone's events for users and agents.
-let bootNote;
-const BOOT_NOTES = ["restarted", "still_missing", "not_repaired"];
-async function readBootNote() {
-  const text = (await readFile(join(ROOT, ".boot-note"), "utf8").catch(() => "")).trim();
-  return BOOT_NOTES.includes(text) ? text : undefined;
-}
-function pushBoot(ok) {
-  if (bootAttempt) void events.send(ok ? "boot.ready" : "boot.failed", { attempt: bootAttempt, ...(bootNote ? { note: bootNote } : {}) });
-}
 
-const SCREENSHOT_REUSE_MS = 1_000;
-let shot; // { epoch, at, png } or { epoch, pending }
-// Raised after each input: runner POST routes, /agent-device/ calls and browser input on scrcpy. A
-// capture from an older epoch may show the screen from before that input, so it is never shared after it.
-let screenEpoch = 0, inputAt = 0, touchedAt = 0;
-const screenChanged = () => { screenEpoch++; inputAt = Date.now(); };
-function screenshot() {
-  if (shot?.epoch !== screenEpoch) shot = undefined;
-  if (shot?.pending) return shot.pending;
-  if (shot && Date.now() - shot.at < SCREENSHOT_REUSE_MS) return Promise.resolve(shot.png);
-  const pending = adb(["exec-out", "screencap", "-p"], { binary: true, timeout: 15_000 });
-  const epoch = screenEpoch;
-  shot = { epoch, pending };
-  pending.then(png => { if (shot?.pending === pending) shot = { epoch, at: Date.now(), png }; },
-    () => { if (shot?.pending === pending) shot = undefined; });
-  return pending;
-}
+// Input on the phone: runner POST routes, /agent-device/ calls and browser input on scrcpy.
+let inputAt = 0, touchedAt = 0;
+const screenChanged = () => { device.screenChanged(); inputAt = Date.now(); };
+// One shared scrcpy session per quality (scrcpy-hub.mjs). EMULY_SHARED_STREAM=0 gives each viewer its own.
+const scrcpy = createHub({ open: quality => openScrcpy({ adb, ADB, SERIAL, ROOT, quality }),
+  share: process.env.EMULY_SHARED_STREAM !== "0", onInput: input => { screenChanged(); touchedAt = Date.now(); recorder.control(input); } });
+const device = createAndroidDevice({ adb, lifecycle, hub: scrcpy });
 
 // The UI tree from `uiautomator dump` (ui-tree.mjs), for when the fast reader cannot run.
 const readAdb = uiAdb(adb);
-const ui = createUiReader({ adb: readAdb, adbDumping: () => adbDumps > 0 });
+const ui = createUiReader({ adb: readAdb, adbDumping: adbSlot.dumping });
 // GET /ui and GET /ui?live=1 (ui-live.mjs): the fast reader, for agents and for the phone page.
 const liveUi = createLiveUi({ adb: readAdb, videoAt: () => scrcpy.lastChangeAt(), inputAt: () => inputAt, touchedAt: () => touchedAt, dump: options => ui.read({ ...options, keyboard: true }), open: () => openUiSession({ adb: readAdb, ADB, SERIAL }) });
 // POST /talkback (talkback.mjs): TalkBack gestures through the emulator console.
@@ -500,85 +442,12 @@ const talkback = createTalkback({ adb, adbPath: ADB, espeakApk: join(ROOT, "runn
   keepReading: () => recorder.recording() });
 
 const routes = {
-  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "apkInstallFlags", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "screenshotWebp", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(bootNote ? { boot_note: bootNote } : {}),
-    busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycleWork + fetches.active() + (adbBusy ? 1 : 0) + (boot || stopping ? 1 : 0),
+  "GET /health": async () => healthReply({ version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, image: await phoneImage(),
+    ...await device.readiness(), host: await hostInfo.fields(), bootNote: lifecycle.bootNote(),
+    busy: { viewers: device.viewers(), links: links.count(), work: requestsInFlight + lifecycle.work() + fetches.active() + (adbSlot.busy() ? 1 : 0),
       idle_ms: Date.now() - lastRequestAt } }),
 
-  "POST /boot": ({ diagnosticOperation, attempt, repairHome }) => {
-    if (stopSettled) { stopping = undefined; stopSettled = false; } else if (stopping) bootDuringStop = true;
-    // Emuly sends its boot attempt id; a retry that joins this boot sends the newer one.
-    if (typeof attempt === "string" && attempt.length <= 40) bootAttempt = attempt;
-    return boot ??= exclusive(async () => {
-      const start = Date.now();
-      bootNote = undefined;
-      // A new emulator makes every open scrcpy session invalid.
-      scrcpy.closeAll();
-      const operation = typeof diagnosticOperation === "string" && /^[a-f0-9]{32}$/.test(diagnosticOperation) ? diagnosticOperation : undefined;
-      await run("bash", [join(ROOT, "scripts", "boot.sh")], { timeout: 600000,
-        env: { ...process.env, EMULY_DIAGNOSTICS: operation ? "1" : "0",
-        // Emuly sends true only when a person started the phone from the dashboard (boot.sh, empty home screen check).
-        EMULY_REPAIR_HOME: repairHome === true ? "1" : "0", PH_OPERATION_ID: operation ?? "disabled" } });
-      bootNote = await readBootNote();
-      apps.resume();
-      talkback.reset();
-      // A new emulator has no adb reverse rules. Put back the links of this runner.
-      await links.reapply();
-      await applyUdpRules().catch(() => {});
-      // Saved CA certs live in a tmpfs on the phone, so each boot puts them back (system-write.mjs).
-      await system.apply().catch(error => console.log(`system: CA certs not applied: ${error.status ? error.message : "error"}`));
-      return { booted: await booted(), seconds: Math.round((Date.now() - start) / 1000), ...(bootNote ? { note: bootNote } : {}) };
-    }).then(result => { pushBoot(result.booted); return result; }, error => { pushBoot(false); throw error; })
-      .finally(() => { boot = undefined; });
-  },
-
-  // GitHub's port forward ends a request after about 100 s, but stop.sh may wait 120 s for qemu.
-  // So answer within 80 s. A later POST /stop joins the same stop and reports its result.
-  "POST /stop": async () => {
-    if (!stopping) { stopSettled = false; bootDuringStop = false; }
-    stopping ??= (async () => { await apps.stop(); return exclusive(async () => {
-      const start = Date.now();
-      scrcpy.closeAll();
-      for (const client of streams.clients) client.close();
-      direct.revoke();
-      links.clear();
-      await script("stop.sh");
-      return { stopped: true, seconds: Math.round((Date.now() - start) / 1000) };
-    }); })().finally(() => {
-      // A boot queued behind this stop: the next POST /stop must stop Android again, not join this result.
-      if (bootDuringStop) { bootDuringStop = false; stopping = undefined; stopSettled = false; return; }
-      stopSettled = true;
-      // A late POST /stop within 60 s still joins this result. Clear only this stop, not a newer one.
-      const settled = stopping;
-      setTimeout(() => { if (stopping === settled) { stopping = undefined; stopSettled = false; } }, 60_000);
-    });
-    let timer;
-    const pending = new Promise(resolve => { timer = setTimeout(() => resolve({ stopped: false, pending: true }), STOP_ANSWER_MS); });
-    try { return await Promise.race([stopping, pending]); } finally { clearTimeout(timer); }
-  },
-
-  "POST /key": async ({ key }) => {
-    const keys = { home: "3", back: "4" };
-    if (!Object.hasOwn(keys, key)) throw new HttpError(400, "bad key");
-    await adb(["shell", "input", "keyevent", keys[key]]);
-    return { ok: true };
-  },
-
-  // A full-screen PNG costs ~2 s of phone CPU (more during boot). Callers that ask at the same time
-  // (previews in several tabs, fallback polls, agents) share one capture, and a result stays
-  // valid for SCREENSHOT_REUSE_MS, so Android does the work once.
-  "GET /screenshot": async () => ({ png: await screenshot() }),
-
-  "POST /tap": async ({ x, y }) => {
-    await adb(["shell", "input", "tap", int(x), int(y)]);
-    return { ok: true };
-  },
-
-  "POST /swipe": async ({ x1, y1, x2, y2, ms = 300 }) => {
-    await adb(["shell", "input", "swipe", int(x1), int(y1), int(x2), int(y2), int(ms)]);
-    return { ok: true };
-  },
-
-  "POST /text": createTextRoute({ adb }),
+  ...createDeviceRoutes(device),
   "POST /talkback": body => liveUi.hold(() => talkback.run(body)),
 
   "GET /apps": () => apps.inventory(),
@@ -623,12 +492,8 @@ const routes = {
     if (systemRestart) throw new HttpError(409, "Android is already restarting for a system change. Wait for it to be ready.");
     if (await system.writable() === on) return { writable_system: on, changed: false, restarting: false };
     await system.setWritable(on);
-    if (!await booted() && !boot) return { writable_system: on, changed: true, restarting: false };
-    systemRestart = (async () => {
-      const stopped = await routes["POST /stop"]();
-      if (stopped.pending) await stopping;
-      await routes["POST /boot"]({ attempt });
-    })().catch(error => console.log(`system: restart failed: ${error?.name ?? "error"}`)).finally(() => { systemRestart = undefined; });
+    if (!await booted() && !lifecycle.booting()) return { writable_system: on, changed: true, restarting: false };
+    systemRestart = lifecycle.restart(bootOptions({ attempt })).catch(error => console.log(`system: restart failed: ${error?.name ?? "error"}`)).finally(() => { systemRestart = undefined; });
     return { writable_system: on, changed: true, restarting: true };
   },
   // { pem }: save a CA cert and put it into the running Android now. No restart.
@@ -748,7 +613,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/screenshot" && (url.searchParams.has("scale") || url.searchParams.has("format"))) {
       const scale = screenshotScale(url.searchParams);
       const format = screenshotFormat(url.searchParams);
-      const image = await encodeScreenshot(await screenshot(), format, scale);
+      const image = await encodeScreenshot(await device.screenshot(), format, scale);
       res.writeHead(200, { "content-type": image.type, "cache-control": "no-store", "x-screenshot-scale": String(image.scale) });
       return res.end(image.bytes);
     }
@@ -798,11 +663,8 @@ const server = createServer(async (req, res) => {
   }
 }).listen(PORT, "127.0.0.1", () => console.log(`runner listening on 127.0.0.1:${PORT}`));
 
-// One shared scrcpy session per quality (scrcpy-hub.mjs). EMULY_SHARED_STREAM=0 gives each viewer its own.
-const scrcpy = createHub({ open: quality => openScrcpy({ adb, ADB, SERIAL, ROOT, quality }),
-  share: process.env.EMULY_SHARED_STREAM !== "0", onInput: input => { screenChanged(); touchedAt = Date.now(); recorder.control(input); } });
 // Recordings live next to the runner, not in /tmp, so a file survives a runner restart.
-const recorder = createRecorder({ attach: (socket, quality) => scrcpy.attach(socket, quality, { audio: true }), qualities,
+const recorder = createRecorder({ attach: (socket, quality) => device.attach(socket, quality, { audio: true }), qualities,
   sample: () => liveUi.sample(), sampleDone: () => liveUi.sampleDone(), pictureAt: () => scrcpy.lastChangeAt(), dir: join(ROOT, "recordings") });
 // Finish a recording that a killed runner left without MP4 tables (recording.mjs).
 void recorder.recover();
@@ -825,7 +687,7 @@ const direct = createDirectServer({ ws, keyFile: join(ROOT, ".direct-key"), port
   chunk: (id, bytes, offset, digest) => apps.content(id, bytes, offset, digest),
   // One request of the Emuly server, allowed by its call ticket, goes to the private server above.
   call: { port: () => PORT, secret: () => runnerKey.value() },
-  attach: (client, quality, options) => scrcpy.attach(client, quality, options) });
+  attach: (client, quality, options) => device.attach(client, quality, options) });
 void direct.start();
 const streams = new ws.WebSocketServer({ noServer: true, maxPayload: 16_384, perMessageDeflate: false });
 const relays = new ws.WebSocketServer({ noServer: true, maxPayload: RELAY_MAX_PAYLOAD, perMessageDeflate: false });
@@ -842,7 +704,7 @@ server.on("upgrade", async (req, socket, head) => {
   streams.handleUpgrade(req, socket, head, client => {
     const quality = url.searchParams.get("quality") ?? "auto";
     // control=0: a read-only agent feed through the Vercel relay (app/v1/phones/[id]/stream).
-    scrcpy.attach(client, Object.hasOwn(liveQualities, quality) ? quality : "auto",
+    device.attach(client, Object.hasOwn(liveQualities, quality) ? quality : "auto",
       { audio: url.searchParams.get("audio") === "1", control: url.searchParams.get("control") !== "0" });
   });
 });

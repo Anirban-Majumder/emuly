@@ -12,7 +12,7 @@ export function IdleTimeoutField({ name, defaultValue, label = "Stop after idle"
   const [custom, setCustom] = useState(String(defaultValue));
   return <fieldset className={s.idleField}>
     <legend>{label}</legend>
-    <div className={s.idleChoices} role="radiogroup">
+    <div className={s.idleChoices} role="radiogroup" aria-label={label}>
       {IDLE_PRESETS.map(minutes => <label key={minutes} className={s.idleChip}>
         <input type="radio" name={`${name}-choice`} value={minutes} checked={choice === String(minutes)}
           onChange={() => setChoice(String(minutes))} />
