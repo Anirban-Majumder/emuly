@@ -14,11 +14,9 @@ import { validateStep, type Step } from "../diagnostics/diagnostic-contract.ts";
 import type { RunnerHealth } from "./runner-update.ts";
 import { runnerEventsBypass, runnerEventsFile } from "./runner-events.ts";
 import { env } from "../env.ts";
+import { setupFiles } from "./phone-setup-files.ts";
 // Must match the version that phone/runner/runner.mjs reports in GET /health.
 export { RUNNER_VERSION };
-
-/** Files copied into each codespace, relative to `phone/` in this repository. */
-export const FILES = ["scripts/progress.sh", "scripts/node-path.sh", "scripts/read-progress.py", "scripts/bounded-log.py", "scripts/preload.py", "scripts/setup.sh", "scripts/boot.sh", "scripts/stop.sh", "scripts/start-runner.sh", "scripts/autostart.sh", "runner/runner.mjs", "runner/agent-device-proxy.mjs", "runner/apps.mjs", "runner/apps-protocol.mjs", "runner/adb-protocol.mjs", "runner/adb-replay.mjs", "runner/routes.mjs", "runner/apk-download.mjs", "runner/safe-download.mjs", "runner/file-fetch.mjs", "runner/scrcpy.mjs", "runner/scrcpy-hub.mjs", "runner/scrcpy-protocol.mjs", "runner/paste-text.mjs", "runner/recording.mjs", "runner/timeline.mjs", "runner/timeline-text.mjs", "runner/recording-frame.mjs", "runner/grid.mjs", "runner/ui-tree.mjs", "runner/ui-session.mjs", "runner/ui-live.mjs", "runner/ui-reader-jar.mjs", "runner/talkback.mjs", "runner/talkback-route.mjs", "runner/mp4-mux.mjs", "runner/links.mjs", "runner/links-protocol.mjs", "runner/direct-ticket.mjs", "runner/direct-server.mjs", "runner/events.mjs", "runner/latest-queue.mjs", "runner/install-notifier.mjs", "runner/links-notifier.mjs", "runner/runner-key.mjs", "runner/egress.mjs", "runner/egress-dns.mjs", "runner/ip-policy.mjs", "runner/system-write.mjs", "runner/host-info.mjs", "runner/contracts.mjs", "scripts/ports.sh", "scripts/env.sh", "scripts/launch-setup.sh"];
 
 /** The pinned version reaches shell scripts, so refuse anything that is not a plain release version. */
 function agentDeviceExport() {
@@ -27,13 +25,13 @@ function agentDeviceExport() {
 }
 
 /**
- * A short hash of every uploaded file. The runner reports it in /health, so the server can
+ * A short hash of every uploaded script and runner file. The runner reports it in /health, so the server can
  * tell that a runner started by autostart.sh runs the scripts of this server version.
  */
 export function scriptsVersion() {
   const root = join(process.cwd(), "phone");
   const hash = createHash("sha256");
-  for (const file of FILES) hash.update(file).update("\0").update(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n"));
+  for (const file of setupFiles("standard")) hash.update(file).update("\0").update(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n"));
   return hash.digest("hex").slice(0, 16);
 }
 
@@ -76,7 +74,7 @@ touch .failed
 export function setupScript(cursor = 0, preset = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
   const root = join(process.cwd(), "phone");
   // Windows checkouts and editors can add CRLF; bash on the codespace rejects it.
-  const files: [string, string][] = [...FILES.map(file => [file, Buffer.from(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n")).toString("base64")] as [string, string]),
+  const files: [string, string][] = [...setupFiles(playStore ? "playStore" : "standard").map(file => [file, Buffer.from(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n")).toString("base64")] as [string, string]),
     ["runner/ws.cjs", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/index.js")).toString("base64")],
     ["runner/ws.LICENSE", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/LICENSE")).toString("base64")],
     ["device.env", Buffer.from(deviceEnv(preset, playStore)).toString("base64")],
