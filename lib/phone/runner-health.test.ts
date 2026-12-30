@@ -85,6 +85,17 @@ test("Android answers, and meanwhile a stop begins: the reply shows the stop", a
   assert.deepEqual((await readDuring(ready, d => d.set("stopping"), true)).read, { booted: true, device: { state: "stopping" } });
 });
 
+test("Android answers, and meanwhile a running stop ends: the phone is not ready", async () => {
+  assert.deepEqual((await readDuring(d => d.set("stopping"), d => d.set("stopped"), true)).read, { booted: true, device: { state: "stopping" } });
+});
+
+test("one good answer during a boot does not make a later bad one a failure", async () => {
+  const device = createDeviceState();
+  device.set("booting");
+  await device.read(up);
+  assert.deepEqual((await device.read(down)).device, { state: "booting" });
+});
+
 test("a good answer to another reader does not hide a dead emulator", async () => {
   const device = createDeviceState();
   ready(device);
@@ -125,6 +136,14 @@ test("the failure lines are the ones that the boot scripts print", () => {
   const printed = [...scripts.matchAll(/echo "((?:FATAL|TIMEOUT|EMULATOR DIED)[^"]*)"/g)].map(match => match[1]!.replace("$AVD_NAME", "t"));
   assert.ok(printed.length >= 9, `${printed.length} lines`);
   for (const line of printed) assert.notEqual(bootFailure({ stdout: line }), "boot_failed", line);
+});
+
+test("the reply gives the installed image, a phone that is not up and the boot note, in the old places and the new", () => {
+  assert.deepEqual(reply({ image: { apiLevel: 34, playStore: true }, booted: false, device: { state: "booting" }, bootNote: "restarted" }), {
+    ok: true, version: 124, key: "00ff00ff", scripts: SCRIPTS, capabilities: CAPABILITIES, play_store: true, api_level: 34, avd: "t", booted: false,
+    image_version: 2, disk_free_mb: 20000, disk_total_mb: 31182, boot_note: "restarted", busy: { viewers: 0, links: 0, work: 0, idle_ms: 60_000 },
+    device: { state: "booting" }, configuration: { play_store: true, api_level: 34 },
+  });
 });
 
 test("the installed image comes from config.ini, and an unknown part stays out", () => {
