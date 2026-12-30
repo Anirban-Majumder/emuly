@@ -304,6 +304,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       if (alive.current) setOperation(result);
       if (request.file && result.stage === "uploading") await upload(request.file, result, abort.signal, ticket);
       if (!request.file && alive.current) setUrl("");
+      pending.current = null; // Nothing to retry: the phone has the whole request.
     } catch (cause) {
       if (alive.current && !abort.signal.aborted && (cause as { code?: string }).code === "relay_quota_exceeded") {
         // Not a connection fault: no retry button, a way forward instead.

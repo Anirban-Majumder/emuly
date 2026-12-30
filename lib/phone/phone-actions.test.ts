@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
 import { appsActions, PHONE_ACTIONS, refusalOf, type PhoneAction } from "./phone-actions.ts";
-import { appsCheck, appsRunnerGate, directChunkGate } from "./apps-runner-gate.ts";
+import { appsCheck, directChunkGate } from "./apps-runner-gate.ts";
 import { createPhoneAppsApi } from "./phone-apps-api.ts";
 import { parsePhoneError, parseUnavailable } from "./phone-response.ts";
 import { createRunnerCapabilities } from "./runner-capabilities.ts";
@@ -26,14 +26,14 @@ function setup(answer: () => Response, { authKind = "agent" as "agent" | "sessio
   const count = { health: 0, runner: 0, tickets: 0, claims: 0, releases: 0, quota: 0 };
   const state = { answer, slot: "earlier-install" as string | undefined };
   const capabilities = createRunnerCapabilities(async () => { count.health++; return state.answer(); });
-  const runner = appsRunnerGate(capabilities, async (_user, _id, path: string, options: { method: string }) => {
+  const runner = async (_user: number, _id: string, path: string, options: { method: string }) => {
     count.runner++;
     if (path === "/apps") return Response.json({ apps: [] });
     if (path === "/apps/open") return Response.json({ ok: true });
     if (path === "/app-installs" && options.method === "GET") return Response.json({ operations: [operation] });
     if (path === "/file-fetches" && options.method === "GET") return Response.json({ fetches: [] });
     return Response.json(path.startsWith("/file-fetches") ? fetchJob : operation);
-  });
+  };
   const api = createPhoneAppsApi({ user: async () => signedIn ? { id: 7, authKind } : null,
     phone: () => owned ? { state: "running", android_state: "ready", codespace_name: "phone-a" } : undefined, runner, check: appsCheck(capabilities),
     direct: directChunkGate(capabilities, async () => { count.tickets++; return { url: "https://phone-a-8791.app.github.dev", ticket: "t", exp: 1 }; }),
@@ -49,7 +49,7 @@ function setup(answer: () => Response, { authKind = "agent" as "agent" | "sessio
       body: method === "PUT" ? chunk : json ? JSON.stringify(json) : undefined }), "p1", route.split("?")[0].split("/"));
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };
-  return { call, count, state };
+  return { call, count, state, capabilities };
 }
 
 /** One row for each action: a call that uses it, the capability that belongs to the action, and all that the call needs. */
@@ -108,6 +108,32 @@ test("131-A5: a failed, broken or missing /health means try again, for each acti
     assert.equal((await call(["GET", "apps"])).body.error, "runner_update_required", "the first runners sent no list, and the very first no version");
     assert.deepEqual(count, { ...NOTHING, health: 1 });
   }
+});
+
+test("131-A4: a report that is not kept is asked for once, before the claim, so a fault after it leaves the slot alone", async () => {
+  const made: ReturnType<typeof setup> = setup(() => {
+    made.capabilities.forget(7, "another-phone"); // So this answer is not kept.
+    return made.count.health === 1 ? health(EVERY)() : Response.json({}, { status: 502 });
+  });
+  assert.ok((await made.call(["POST", "app-installs", link])).status < 300);
+  assert.deepEqual([made.count.health, made.count.runner, made.count.claims, made.count.releases], [1, 1, 1, 0]);
+});
+
+test("130-A1: 20 app lists of the panel ask a limited runner once", async () => {
+  for (const missing of ["apkUpload", "urlInstall", "appLaunch"]) {
+    const { call, count } = setup(health(EVERY.filter(name => name !== missing)), { authKind: "session" });
+    for (let i = 0; i < 20; i++) assert.equal(Object.keys((await call(["GET", "apps"])).body.unavailable as object).length, 1, missing);
+    assert.equal(count.health, 1, missing);
+  }
+});
+
+test("130-A5: the panel gets its controls back at once after another process updated an old runner", async () => {
+  const { call, count, state } = setup(health(EVERY.filter(name => name !== "apkUpload"), OLD), { authKind: "session" });
+  assert.ok((await call(["GET", "apps"])).body.unavailable);
+  assert.equal(count.health, 1);
+  state.answer = health(EVERY);
+  assert.equal((await call(["GET", "apps"])).body.unavailable, undefined);
+  assert.equal(count.health, 2);
 });
 
 test("131-A4: login and owner come before the feature check", async () => {

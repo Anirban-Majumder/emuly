@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Fix } from "../agent-help.ts";
-import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
 import { formatAppsActionError, PANEL_CONTROLS, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
-import type { RunnerReport } from "./runner-capabilities.ts";
+import { isOld, type RunnerReport } from "./runner-capabilities.ts";
 
 /**
  * The runner capabilities that each phone action needs, and its name in a refusal. The one place for this rule: the
@@ -52,7 +51,7 @@ export type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason
  */
 export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[]): Refusal | undefined {
   if (!report || report.status === "failed") return { action: actions[0]!, reason: "unknown" };
-  const old = report.version === null || report.version < RUNNER_VERSION;
+  const old = isOld(report);
   if (report.status === "incomplete") return { action: actions[0]!, reason: old ? "outdated" : "unknown" };
   const action = actions.find(name => PHONE_ACTIONS[name].needs.some(need => !report.capabilities.includes(need)));
   return action && { action, reason: old ? "outdated" : "unsupported" };

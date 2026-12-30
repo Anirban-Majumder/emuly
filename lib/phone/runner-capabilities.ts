@@ -1,3 +1,5 @@
+import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
+
 /** How long a removed feature can still pass, counted from the moment /health was asked. */
 export const CAPABILITIES_TTL_MS = 5 * 60 * 1000;
 export const CAPABILITIES_LIMIT = 1000;
@@ -7,6 +9,8 @@ export const CAPABILITIES_LIMIT = 1000;
  * runners did (the very first one sent no version either). Both give no capability and are not kept.
  */
 export type RunnerReport = { status: "ok" | "incomplete" | "failed"; version: number | null; capabilities: readonly string[] };
+/** An update can add features to this runner: it is older than this server, or sends no version. */
+export const isOld = ({ version }: RunnerReport) => version === null || version < RUNNER_VERSION;
 type Health = (userId: number, id: string) => Promise<Response>;
 
 /** `forgets` counts the calls to forget, so an answer that was on its way during one is not kept. */
@@ -25,13 +29,15 @@ export const sharedCapabilityStore = () => g.__runnerCapabilities ??= createStor
  * ask the runner for /health first. A valid limited list is kept too. Another process can update the runner
  * (runner-update.ts), so the caller names what the call `needs`: when a kept report lacks one of them, the
  * runner is asked again before the refusal. Only a call that names a missing capability pays for that request.
+ * `wants` are names that the call can do without. Only an update adds them, so only an old runner is asked again for one.
  */
 export function createRunnerCapabilities(health: Health, now: () => number = Date.now, store = createStore()) {
   const { entries } = store;
-  async function report(userId: number, id: string, needs: readonly string[] = []): Promise<RunnerReport> {
+  async function report(userId: number, id: string, needs: readonly string[] = [], wants: readonly string[] = []): Promise<RunnerReport> {
     const key = `${userId}:${id}`;
     const hit = entries.get(key);
-    if (hit && hit.until > now() && needs.every(name => hit.report.capabilities.includes(name))) return hit.report;
+    const must = hit && isOld(hit.report) ? [...needs, ...wants] : needs;
+    if (hit && hit.until > now() && must.every(name => hit.report.capabilities.includes(name))) return hit.report;
     const asked = now(), forgets = store.forgets;
     const fresh = await readReport(await health(userId, id));
     // A forget for any phone counts. That costs one more /health at most, and needs no list of open requests.

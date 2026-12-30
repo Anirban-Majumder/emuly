@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRunnerCapabilities, CAPABILITIES_LIMIT, CAPABILITIES_TTL_MS, sharedCapabilityStore, type CapabilityStore } from "./runner-capabilities.ts";
-import { appsRunnerGate } from "./apps-runner-gate.ts";
+import { appsCheck, type Capabilities } from "./apps-runner-gate.ts";
+
+/** One Apps call as the API makes it: the feature check, then the phone. */
+const appsCalls = (capabilities: Capabilities, phone: (userId: number, id: string, path: string) => Promise<Response>) =>
+  async (userId: number, id: string, path: string, options?: { json?: Record<string, unknown> }) => {
+    const { refused } = await appsCheck(capabilities)(userId, id, path, options, { agent: false, panel: false });
+    return refused ? Response.json(refused.body, { status: refused.status }) : phone(userId, id, path);
+  };
 
 const FULL = ["apkUpload", "fileFetch", "urlInstall"];
 const listOf = async (cache: ReturnType<typeof createRunnerCapabilities>, ...args: Parameters<typeof cache.report>) => (await cache.report(...args)).capabilities;
@@ -43,11 +50,11 @@ test("the Apps runner call asks /health once over 3 upload chunks", async () => 
   const paths: string[] = [];
   let answer = FULL;
   const capabilities = createRunnerCapabilities(async () => { health += 1; return Response.json({ ok: true, capabilities: answer }); }, () => 0);
-  const runner = appsRunnerGate(capabilities, async (_userId, _id, path: string) => { paths.push(path); return new Response("ok"); });
-  for (let chunk = 0; chunk < 3; chunk++) assert.equal((await runner(7, "p1", "/app-installs/u1/content", undefined)).status, 200);
+  const runner = appsCalls(capabilities, async (_userId, _id, path: string) => { paths.push(path); return new Response("ok"); });
+  for (let chunk = 0; chunk < 3; chunk++) assert.equal((await runner(7, "p1", "/app-installs/u1/content")).status, 200);
   assert.equal(health, 1);
   answer = ["apkUpload"];
-  const refused = await runner(7, "p2", "/file-fetches", undefined);
+  const refused = await runner(7, "p2", "/file-fetches");
   assert.equal(refused.status, 503, "a runner without fileFetch is told to update");
   assert.equal((await refused.json()).error, "runner_update_required");
   assert.deepEqual(paths, ["/app-installs/u1/content", "/app-installs/u1/content", "/app-installs/u1/content"]);
@@ -57,7 +64,7 @@ test("apps/open with restart or clear_data needs a runner with appReset", async 
   let answer = ["appLaunch"];
   const capabilities = createRunnerCapabilities(async () => Response.json({ ok: true, capabilities: answer }), () => 0);
   const paths: string[] = [];
-  const runner = appsRunnerGate(capabilities, async (_userId, _id, path: string) => { paths.push(path); return new Response("ok"); });
+  const runner = appsCalls(capabilities, async (_userId, _id, path: string) => { paths.push(path); return new Response("ok"); });
   const refused = await runner(7, "p1", "/apps/open", { json: { packageId: "com.example.app", clear_data: true } });
   assert.equal(refused.status, 503, "an old runner would ignore clear_data and report success");
   assert.equal((await refused.json()).error, "runner_update_required");
@@ -69,7 +76,7 @@ test("apps/open with restart or clear_data needs a runner with appReset", async 
 
 test("app-installs refuses flags before calling an old runner", async () => {
   const calls: string[] = [];
-  const runner = appsRunnerGate({ report: async (_, id) => ({ status: "ok", version: null, capabilities: ["urlInstall", ...(id === "old" ? [] : ["apkInstallFlags"])] }) },
+  const runner = appsCalls({ report: async (_, id) => ({ status: "ok", version: null, capabilities: ["urlInstall", ...(id === "old" ? [] : ["apkInstallFlags"])] }) },
     async (_, id) => { calls.push(id); return new Response("ok"); });
   for (const json of [{ grantPermissions: true }, { abi: "x86_64" }]) {
     const refused = await runner(7, "old", "/app-installs", { json });
@@ -196,20 +203,20 @@ test("130-A4: an answer that was on its way during a forget is not kept", async 
 
 test("130-A5: a new action works at once after another process updated the runner", async () => {
   const runner = fakeRunner(report(["appsInventory"], 60));
-  const apps = appsRunnerGate(runner.cache, async () => new Response("ok"));
-  assert.equal((await apps(7, "p1", "/apps", undefined)).status, 200);
-  assert.equal((await apps(7, "p1", "/file-fetches", undefined)).status, 503);
+  const apps = appsCalls(runner.cache, async () => new Response("ok"));
+  assert.equal((await apps(7, "p1", "/apps")).status, 200);
+  assert.equal((await apps(7, "p1", "/file-fetches")).status, 503);
   assert.equal(runner.calls, 2);
   runner.answer = report(FULL);
-  assert.equal((await apps(7, "p1", "/file-fetches", undefined)).status, 200, "no forget, no wait");
+  assert.equal((await apps(7, "p1", "/file-fetches")).status, 200, "no forget, no wait");
   assert.equal(runner.calls, 3);
 });
 
 test("130-A5: a refusal on a cold cache asks once, and a limited runner takes 20 upload chunks with one /health", async () => {
   const runner = fakeRunner(report(["apkUpload"], 60));
-  const apps = appsRunnerGate(runner.cache, async () => new Response("ok"));
-  assert.equal((await apps(7, "cold", "/file-fetches", undefined)).status, 503);
+  const apps = appsCalls(runner.cache, async () => new Response("ok"));
+  assert.equal((await apps(7, "cold", "/file-fetches")).status, 503);
   assert.equal(runner.calls, 1);
-  for (let chunk = 0; chunk < 20; chunk++) assert.equal((await apps(7, "p1", "/app-installs/u1/content", undefined)).status, 200);
+  for (let chunk = 0; chunk < 20; chunk++) assert.equal((await apps(7, "p1", "/app-installs/u1/content")).status, 200);
   assert.equal(runner.calls, 2);
 });
