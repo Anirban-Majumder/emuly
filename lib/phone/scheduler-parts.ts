@@ -10,7 +10,8 @@ import { codespaceKeepAlive } from "../github/codespace-tunnel.ts";
 import { runnerAndroidIdleMs } from "./phone-runner.ts";
 import { createSyncGate } from "./sync-gate.ts";
 import type { SchedulerParts } from "./scheduler.ts";
-import { createPhoneSetup, RUNNER_VERSION, scriptsVersion } from "./phone-setup.ts";
+import { createPhoneSetup, RUNNER_VERSION } from "./phone-setup.ts";
+import { createScriptsCache, phoneConfiguration, setupFiles } from "./phone-setup-files.ts";
 import { createRunnerUpdater } from "./runner-update.ts";
 import { runnerKeyFingerprint, runnerSecret } from "./direct-ticket.ts";
 import { getAccessToken } from "../github/github-token.ts";
@@ -31,9 +32,10 @@ export function schedulerParts(): SchedulerParts {
   const keepAwake = createKeepAwake({ database,
     ping: async phone => codespaceKeepAlive({ token: await getAccessToken(phone.userId), codespaceName: phone.codespaceName, timeoutMs: 30_000 }) });
   const setup = createPhoneSetup({ token: userId => getAccessToken(userId) });
-  let scripts: string | undefined;
+  const scripts = createScriptsCache();
   // In-place runner update: a running phone gets a new runner after a deploy, without a phone stop.
-  const runners = createRunnerUpdater({ database, version: RUNNER_VERSION, scripts: () => scripts ??= scriptsVersion(),
+  const runners = createRunnerUpdater({ database, version: RUNNER_VERSION,
+    scripts: phone => scripts(setupFiles(phoneConfiguration(phone.playStore ?? false))),
     health: phone => setup.readHealth(phone.userId, phone.codespaceName),
     // A runner with an old key (after EMULY_DIRECT_SECRET changes) gets setup again, which writes the new key.
     keyFingerprint: name => runnerKeyFingerprint(runnerSecret(name)),

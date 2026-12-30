@@ -70,7 +70,8 @@ export type UpdatePhone = { userId: number; id: string; codespaceName: string; l
 export type RunnerUpdateDeps = {
   database: Client;
   version: number;
-  scripts: () => string;
+  /** The hash of the files that this server installs on the phone (phone-setup-files.ts). */
+  scripts: (phone: UpdatePhone) => string;
   health: (phone: UpdatePhone) => Promise<RunnerHealth | null>;
   androidIdleMs: (phone: UpdatePhone) => Promise<number | null>;
   /** Writes the new files and restarts only the runner (setupPhone). Android keeps running. */
@@ -186,7 +187,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
     await recordHealth(phone, before);
     if (!quiet(phone, now)) return "busy";
     if (runnerNewer(before, version)) { failures.delete(phone.id); return "newer"; }
-    if (runnerCurrent(before, version, scripts(), keyFingerprint(phone.codespaceName))) { failures.delete(phone.id); return "current"; }
+    if (runnerCurrent(before, version, scripts(phone), keyFingerprint(phone.codespaceName))) { failures.delete(phone.id); return "current"; }
     if (!runnerIdle(before)) return "busy";
     const android = await androidIdleMs(phone).catch(() => null);
     if (android !== null && android < RUNNER_UPDATE.quietMs) return "busy";
@@ -202,7 +203,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
         if (setup.state === "failed") return fail(phone, "setup failed");
         const until = clock() + RUNNER_UPDATE.confirmMs;
         for (;;) {
-          if (runnerCurrent(await health(phone).catch(() => null), version, scripts(), keyFingerprint(phone.codespaceName))) {
+          if (runnerCurrent(await health(phone).catch(() => null), version, scripts(phone), keyFingerprint(phone.codespaceName))) {
             failures.delete(phone.id);
             await record(phone, version);
             log(`[runner-update] ${phone.id}: runner ${version} answers; Android kept running`);

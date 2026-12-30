@@ -4,7 +4,6 @@ import { redactSecrets } from "../shared/redact.ts";
 import { PORTS, RUNNER_VERSION, runnerHost } from "../../phone/runner/contracts.mjs";
 import { DEFAULT_DEVICE_PRESET, deviceEnv } from "../shared/device-presets.ts";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { codespaceExec, openCodespacePort } from "../github/codespace-tunnel.ts";
 import { directKeyFile, runnerKeyFingerprint, runnerSecret } from "./direct-ticket.ts";
@@ -14,7 +13,7 @@ import { validateStep, type Step } from "../diagnostics/diagnostic-contract.ts";
 import type { RunnerHealth } from "./runner-update.ts";
 import { runnerEventsBypass, runnerEventsFile } from "./runner-events.ts";
 import { env } from "../env.ts";
-import { setupFiles } from "./phone-setup-files.ts";
+import { filesVersion, phoneConfiguration, readSetupFiles, scriptsVersion, setupFiles } from "./phone-setup-files.ts";
 // Must match the version that phone/runner/runner.mjs reports in GET /health.
 export { RUNNER_VERSION };
 
@@ -22,17 +21,6 @@ export { RUNNER_VERSION };
 function agentDeviceExport() {
   if (!/^\d+\.\d+\.\d+$/.test(AGENT_DEVICE_VERSION)) throw new Error("Invalid AGENT_DEVICE_VERSION");
   return `export AGENT_DEVICE_VERSION=${AGENT_DEVICE_VERSION}`;
-}
-
-/**
- * A short hash of every uploaded script and runner file. The runner reports it in /health, so the server can
- * tell that a runner started by autostart.sh runs the scripts of this server version.
- */
-export function scriptsVersion() {
-  const root = join(process.cwd(), "phone");
-  const hash = createHash("sha256");
-  for (const file of setupFiles("standard")) hash.update(file).update("\0").update(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n"));
-  return hash.digest("hex").slice(0, 16);
 }
 
 const QUICK_CHECK_PAUSE_MS = 1_000;
@@ -72,15 +60,14 @@ touch .failed
  * exits 1 with a fixed failure marker after a failed run, allowing a later retry.
  */
 export function setupScript(cursor = 0, preset = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
-  const root = join(process.cwd(), "phone");
-  // Windows checkouts and editors can add CRLF; bash on the codespace rejects it.
-  const files: [string, string][] = [...setupFiles(playStore ? "playStore" : "standard").map(file => [file, Buffer.from(readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n")).toString("base64")] as [string, string]),
+  const uploads = readSetupFiles(setupFiles(phoneConfiguration(playStore)));
+  const files: [string, string][] = [...uploads.map(([file, text]) => [file, Buffer.from(text).toString("base64")] as [string, string]),
     ["runner/ws.cjs", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/index.js")).toString("base64")],
     ["runner/ws.LICENSE", readFileSync(join(process.cwd(), "node_modules/next/dist/compiled/ws/LICENSE")).toString("base64")],
     ["device.env", Buffer.from(deviceEnv(preset, playStore)).toString("base64")],
     ["run.sh", Buffer.from(RUN.replace('builtin cd', `export EMULY_DIAGNOSTICS=${diagnosticOperation() ? "1" : "0"}\nexport PH_OPERATION_ID=${diagnosticOperation() ?? "disabled"}\n${agentDeviceExport()}\nbuiltin cd`)).toString("base64")]];
   const writes = files.map(([file, body]) => `mkdir -p "$(dirname "${file}")"\necho '${body}' | base64 -d > "${file}"`);
-  const hash = scriptsVersion();
+  const hash = filesVersion(uploads);
   writes.push(`echo '${hash}' > .scripts-version`);
   // A plain shell, not a login shell: the image's rvm profile fails under bash and kills the run.
   // Node comes from the image's nvm, which the profile would add to PATH.
@@ -229,7 +216,7 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
     // A changed EMULY_DIRECT_SECRET leaves the old key on disk; a mismatch sends setup over SSH, which writes the new one.
     // A newer runner counts as ready: an old deploy (such as the VM scheduler before its redeploy) never installs its older runner.
     return health?.ok === true && typeof health.version === "number"
-      && (health.version > RUNNER_VERSION || (health.version === RUNNER_VERSION && health.scripts === scriptsVersion()))
+      && (health.version > RUNNER_VERSION || (health.version === RUNNER_VERSION && health.scripts === scriptsVersion("standard")))
       && (health.key ?? null) === runnerKeyFingerprint(runnerSecret(codespaceName));
   }
   /** The runner's GET /health through GitHub's port forward, or null when it does not answer. */

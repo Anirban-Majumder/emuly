@@ -64,7 +64,8 @@ test("a runner with old files is replaced even when its version number did not c
 test("the quick check skips SSH only for a runner with this server's scripts", () => {
   const result = execFileSync(process.execPath, ["--conditions=react-server", ...transform,
     "--input-type=module", "--eval", `
-      const { createPhoneSetup, scriptsVersion, RUNNER_VERSION } = await import(process.argv[1]);
+      const { createPhoneSetup, RUNNER_VERSION } = await import(process.argv[1]);
+      const { scriptsVersion } = await import(process.argv[2]);
       const seen = { opened: 0, closed: 0 };
       const setup = createPhoneSetup({ token: async () => "token", openPort: async (secret, name) => {
         if (secret !== "token" || name !== "space-a") throw new Error("bad open");
@@ -75,7 +76,7 @@ test("the quick check skips SSH only for a runner with this server's scripts", (
         if (url !== "https://space-a-8790.app.github.dev/health" || init.headers["X-Github-Token"] !== "token") throw new Error("bad request");
         return Response.json(body);
       };
-      const current = { ok: true, version: RUNNER_VERSION, scripts: scriptsVersion() };
+      const current = { ok: true, version: RUNNER_VERSION, scripts: scriptsVersion("standard") };
       // A wake asks through the private bridge, so no GitHub token leaves with the request.
       const bridge = body => async (url, init) => {
         if (url !== "http://127.0.0.1:9/health" || init.headers["X-Github-Token"]) throw new Error("bad bridge request");
@@ -97,7 +98,7 @@ test("the quick check skips SSH only for a runner with this server's scripts", (
         await check("space-a", 20_000, late({ ...current, scripts: "0000000000000000" }), async () => {}),
         asks, seen.closed,
       ]));
-    `, pathToFileURL(resolve("lib/phone/phone-setup.ts")).href], { encoding: "utf8", timeout: 10_000 });
+    `, pathToFileURL(resolve("lib/phone/phone-setup.ts")).href, pathToFileURL(resolve("lib/phone/phone-setup-files.ts")).href], { encoding: "utf8", timeout: 10_000 });
   assert.deepEqual(JSON.parse(result), [true, false, false, false, false, true, false, false, 3, 2]);
 });
 

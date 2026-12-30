@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { posix } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
 import { PHONE_IMAGES } from "../shared/phone-images.ts";
-import { SETUP_FILES, setupFiles, type PhoneConfiguration } from "./phone-setup-files.ts";
+import { setupScript } from "./phone-setup.ts";
+import { createScriptsCache, filesVersion, readSetupFiles, scriptsVersion, SETUP_FILES, setupFiles, type PhoneConfiguration } from "./phone-setup-files.ts";
 
 const CONFIGURATIONS = Object.keys(PHONE_IMAGES) as PhoneConfiguration[];
 /** These start or read setup files, and setup does not upload them from phone/. */
@@ -64,4 +66,64 @@ test("setup and runner files need no Android file, so another configuration can 
 
 test("a configuration without a list is refused, not given an empty or partial one", () => {
   for (const unknown of ["ios", "", "toString"]) assert.throws(() => setupFiles(unknown as PhoneConfiguration), /no setup files/);
+});
+
+/** What the script writes: [path, text] of every file, and the hash in .scripts-version. */
+function uploadOf(script: string) {
+  return {
+    files: [...script.matchAll(/echo '([A-Za-z0-9+/=]+)' \| base64 -d > "([^"]+)"/g)].map(match => [match[2]!, Buffer.from(match[1]!, "base64").toString("utf8")] as [string, string]),
+    hash: script.match(/echo '([a-f0-9]{16})' > \.scripts-version/)?.[1],
+  };
+}
+
+for (const configuration of CONFIGURATIONS) test(`${configuration}: setup hashes exactly the files that it uploads, and no key, preset or operation id`, () => {
+  const playStore = configuration === "playStore";
+  const { files, hash } = uploadOf(setupScript(0, undefined, undefined, undefined, undefined, playStore));
+  const list = setupFiles(configuration);
+  assert.deepEqual(files.slice(0, list.length).map(([file]) => file), list);
+  // Not in the hash: they are the same for every phone of one build, or belong to one phone.
+  assert.deepEqual(files.slice(list.length).map(([file]) => file), ["runner/ws.cjs", "runner/ws.LICENSE", "device.env", "run.sh"]);
+  assert.equal(hash, filesVersion(files.slice(0, list.length)));
+  assert.equal(hash, scriptsVersion(configuration), "the wake check and the updater expect the uploaded hash");
+  assert.equal(uploadOf(setupScript(7, "pixel_9", "direct-key", "events-file", "a".repeat(64), playStore)).hash, hash);
+});
+
+/** Two lists that share one file, in a temporary phone folder. */
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "emuly-files-"));
+  mkdirSync(join(root, "scripts"));
+  const write = (file: string, text: string) => writeFileSync(join(root, file), text);
+  const lists = { a: ["scripts/shared.sh", "scripts/only-a.sh"], b: ["scripts/shared.sh", "scripts/only-b.sh"] };
+  for (const file of new Set([...lists.a, ...lists.b])) write(file, `echo ${file}\n`);
+  const version = (files: readonly string[]) => filesVersion(readSetupFiles(files, root));
+  return { lists, write, version, both: () => [version(lists.a), version(lists.b)], remove: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("a shared file changes the hash of both lists, and a file of one list changes only that hash", () => {
+  const { lists, write, version, both, remove } = fixture();
+  try {
+    const [a, b] = both();
+    assert.notEqual(a, b);
+    write("scripts/only-b.sh", "echo changed\n");
+    const [sameA, newB] = both();
+    assert.deepEqual([sameA === a, newB === b], [true, false]);
+    write("scripts/shared.sh", "echo changed\n");
+    assert.deepEqual([version(lists.a) === a, version(lists.b) === newB], [false, false]);
+  } finally { remove(); }
+});
+
+test("a CRLF checkout gives the same upload and the same hash", () => {
+  const { lists, write, version, remove } = fixture();
+  try {
+    const before = version(lists.a);
+    write("scripts/shared.sh", "echo scripts/shared.sh\r\n");
+    assert.equal(version(lists.a), before);
+  } finally { remove(); }
+});
+
+test("the scheduler keeps one hash for each list: equal lists share it, another file or order does not", () => {
+  const read: string[] = [];
+  const version = createScriptsCache(files => { read.push(files.join()); return `hash-${read.length}`; });
+  assert.deepEqual([version(["x", "y"]), version(["x", "z"]), version(["x", "y"]), version(["y", "x"])], ["hash-1", "hash-2", "hash-1", "hash-3"]);
+  assert.deepEqual(read, ["x,y", "x,z", "y,x"]);
 });

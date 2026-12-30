@@ -60,7 +60,7 @@ const nextConfig: NextConfig = {
   // Codespace tunnel stack (lib/github/codespace-tunnel.ts). These packages use optional
   // requires (node-rsa, cpu-features) and native Node APIs, so load them with plain require.
   // GET /v1/cli serves this file; a traced deployment must contain it.
-  // lib/phone/phone-setup.ts reads phone/ by a dynamic path with turbopackIgnore, because
+  // lib/phone/phone-setup-files.ts reads phone/ by a dynamic path with turbopackIgnore, because
   // a traced dynamic path copies the whole repo (about 38 MB) into each function.
   outputFileTracingIncludes: { "/v1/cli": ["./bin/emuly.mjs"], "*": ["./phone/runner/*.mjs", "./phone/scripts/*"] },
   // Vercel uses Turso through @libsql/client/web, so native SQLite (about 9 MB per function) is dead

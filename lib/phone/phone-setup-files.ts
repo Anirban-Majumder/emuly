@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PHONE_IMAGES } from "../shared/phone-images.ts";
 
 /** What a phone installs from. A phone gets one of these when it is made and keeps it (phones.play_store). */
 export type PhoneConfiguration = keyof typeof PHONE_IMAGES;
+export const phoneConfiguration = (playStore: boolean): PhoneConfiguration => playStore ? "playStore" : "standard";
 
 /**
  * What a file is for:
@@ -86,4 +90,38 @@ export function setupFiles(configuration: PhoneConfiguration): string[] {
   if (!Object.hasOwn(GROUPS, configuration)) throw new Error("This phone configuration has no setup files.");
   const groups = GROUPS[configuration];
   return SETUP_FILES.filter(([group]) => groups.includes(group)).map(([, file]) => file);
+}
+
+/** [path, text] of each file. Setup uploads these texts and hashes the same ones. */
+export type SetupFile = [path: string, text: string];
+export function readSetupFiles(files: readonly string[], root = join(process.cwd(), "phone")): SetupFile[] {
+  // Windows checkouts and editors can add CRLF; bash on the codespace rejects it.
+  return files.map(file => [file, readFileSync(join(/* turbopackIgnore: true */ root, file), "utf8").replace(/\r\n/g, "\n")]);
+}
+
+/** A short hash of the files and their order. Keys, operation ids, device.env and run.sh are not in it. */
+export function filesVersion(files: readonly SetupFile[]) {
+  const hash = createHash("sha256");
+  for (const [file, text] of files) hash.update(file).update("\0").update(text);
+  return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * The hash of the files that this server uploads to a phone of this configuration. The runner reports the hash of
+ * its own files in /health, so the server can tell that a runner started by autostart.sh runs these files.
+ */
+export const scriptsVersion = (configuration: PhoneConfiguration) => filesVersion(readSetupFiles(setupFiles(configuration)));
+
+/**
+ * For a process whose files do not change while it runs (the scheduler): reads each file list one time.
+ * The key is the list with its order, so configurations with the same list share one result.
+ */
+export function createScriptsCache(version = (files: readonly string[]) => filesVersion(readSetupFiles(files))) {
+  const versions = new Map<string, string>();
+  return (files: readonly string[]) => {
+    const key = files.join("\n");
+    let known = versions.get(key);
+    if (known === undefined) versions.set(key, known = version(files));
+    return known;
+  };
 }

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
 import { migrateForTest } from "../data/test-database.ts";
 import { withLease } from "../data/coordination.ts";
+import { createScriptsCache } from "./phone-setup-files.ts";
 import { createRunnerUpdater, runnerCurrent, runnerIdle, RUNNER_UPDATE, type RunnerHealth, type UpdatePhone } from "./runner-update.ts";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
@@ -62,6 +63,23 @@ test("a quiet running phone with an old runner is updated in place and confirmed
   assert.deepEqual([row.state, row.android_state], ["running", "ready"]);
   assert.equal((await client.execute("SELECT runner_version FROM phones WHERE id = 'p1'")).rows[0]!.runner_version, 17, "the new version is recorded");
   assert.deepEqual([...await updater.pass()], [["p1", "current"]], "the next pass sees the new runner");
+  client.close();
+});
+
+test("a script change updates only the phones whose file list has that script", async () => {
+  // Both runners report the hash of before the change. The change is in the Google Play list only.
+  const client = await database([["standard", "running", "ready"], ["play", "running", "ready"]]);
+  await client.execute("UPDATE phones SET play_store = 1 WHERE id = 'play'");
+  const scripts = createScriptsCache(files => files.includes("play-only.sh") ? "play-changed" : "before");
+  const updated = new Set<string>();
+  const expected = (phone: UpdatePhone) => scripts(phone.playStore ? ["shared.sh", "play-only.sh"] : ["shared.sh"]);
+  const updater = createRunnerUpdater({
+    database: client, version: 17, scripts: expected, clock: () => NOW, pause: async () => {}, log: () => {},
+    health: async phone => ({ ok: true, version: 17, scripts: updated.has(phone.id) ? expected(phone) : "before", busy: quietBusy }),
+    androidIdleMs: async () => null, install: async phone => { updated.add(phone.id); return { state: "ready" }; },
+    withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work),
+  });
+  assert.deepEqual(Object.fromEntries(await updater.pass()), { standard: "current", play: "updated" });
   client.close();
 });
 
