@@ -8,10 +8,9 @@ import { createPhoneApi } from "./phone/phone-api";
 import { createPhoneAgentApi } from "./phone/phone-agent-api";
 import { createAgentStreamApi } from "./phone/agent-stream-api";
 import { directAgentStream } from "./phone/direct-stream";
-import { createRunnerCapabilities } from "./phone/runner-capabilities";
 import { clientIp } from "./auth/agent";
 import { findPhone, listPhones } from "./phone/phones";
-import { runnerAdb, runnerAgentDevice, runnerLinks, runnerRecording, runnerRequest } from "./phone/phone-runner";
+import { runnerAdb, runnerAgentDevice, runnerCapabilities, runnerLinks, runnerRecording, runnerRequest } from "./phone/phone-runner";
 import { runnerReads } from "./phone/runner-reads";
 import { createPhoneLinksApi } from "./phone/phone-links-api";
 import { createPhoneSystemApi } from "./phone/phone-system-api";
@@ -44,11 +43,9 @@ export function agentPhoneApi() {
     networkHint: async userId => await directBlocked(asyncDb(), userId) ? DIRECT_BLOCKED_HINT : null });
 }
 
-let streamCapabilities: ReturnType<typeof createRunnerCapabilities> | undefined;
 /** The agent live feed: POST /v1/phones/{id}/stream-ticket (docs/live-feed-plan.md). */
 export function agentStreamApi() {
-  const capabilities = streamCapabilities ??= createRunnerCapabilities((userId, id) => runnerRequest(userId, id, "/health"));
-  return createAgentStreamApi({ user: getUser, phone: findPhone, capabilities, direct: directAgentStream,
+  return createAgentStreamApi({ user: getUser, phone: findPhone, capabilities: runnerCapabilities, direct: directAgentStream,
     baseUrl: () => env.baseUrl, action: recordPhoneAgentAction });
 }
 
