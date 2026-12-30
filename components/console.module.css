@@ -620,11 +620,11 @@
 .specRow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .specRow span { display: grid; gap: 2px; padding: 12px; border-radius: 10px; background: var(--panel2); color: var(--dim); font-size: 12px; }
 .specRow b { font: 600 20px var(--font-display), sans-serif; color: var(--text); letter-spacing: -.02em; }
-.dialog .idleChoices { width: 100%; display: grid; grid-template-columns: repeat(6, 1fr); }
-.dialog .idleChip span { text-align: center; }
+dialog .createForm .idleChoices { width: 100%; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+dialog .createForm .idleChip span { width: 100%; padding-inline: 2px; text-align: center; }
 .createFoot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; border-top: 1px solid var(--line2); }
 .createFoot .createHint { margin: 0; text-align: left; }
-@media (max-width: 480px) { .dialog .idleChoices { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 540px) { dialog .createForm .idleChoices { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .presetHint { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; animation: presetIn 180ms ease-out; color: var(--dim); font-variant-numeric: tabular-nums; }
 @keyframes presetIn { from { opacity: 0; transform: translateY(2px); } }
 @media (prefers-reduced-motion: reduce) { .presetHint { animation: none; } }

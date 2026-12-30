@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { transaction, type DatabaseQueries } from "../data/async-database.ts";
 import { finishBoot, parseBootNote, type BootNote } from "./boot-finish.ts";
 import { bootStartedAt, type StoredBoot } from "./boot-start.ts";
-import { GitHubError, type Codespace, type createGitHubClient } from "../github/github.ts";
+import { GitHubError, PHONE_MACHINE, type Codespace, type createGitHubClient } from "../github/github.ts";
 import { assertMutationRate } from "../data/rate-limit.ts";
 import { emitEvent, type EventEmitter } from "../data/events.ts";
 import type { Client } from "@libsql/client";
@@ -1033,7 +1033,7 @@ export function createPhoneService({ database, github, clock = Date.now, maxPhon
       try {
         const machines = await github.machines(userId, input.repository);
         const machine = input.machine ? machines.find(m => m.name === input.machine)
-          : machines.find(m => m.name === "standardLinux32gb") ?? [...machines].sort((a, b) => b.cpus - a.cpus)[0];
+          : machines.find(m => m.name === PHONE_MACHINE.name) ?? [...machines].sort((a, b) => b.cpus - a.cpus)[0];
         if (!machine) throw new PhoneInputError("The selected machine is unavailable for this repository.");
         await database.execute({ sql: "UPDATE phones SET machine = ?, cores = ? WHERE id = ?", args: [machine.name, machine.cpus, id] });
         submitted = true;

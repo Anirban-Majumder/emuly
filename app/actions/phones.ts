@@ -4,12 +4,11 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { clientIp } from "../../lib/auth/agent";
 import { requireUser } from "../../lib/auth/auth";
-import { phoneControl, templateRepository } from "../../lib/phone/phone-control";
-import { PHONE_MACHINE } from "../../lib/github/github";
-import { IDLE_MAX, IDLE_MIN, parseIdle } from "../../lib/shared/idle";
-import { GitHubError } from "../../lib/github/github";
+import { templateRepository } from "../../lib/phone/phone-template";
+import { phoneControl } from "../../lib/phone/phone-control";
+import { GitHubError, PHONE_MACHINE } from "../../lib/github/github";
+import { formCreation } from "../../lib/phone/creation";
 import { PhoneInputError, redact } from "../../lib/phone/phone-mutations";
-import { DEFAULT_DEVICE_PRESET, devicePreset } from "../../lib/shared/device-presets";
 import { PHONE_ID } from "../../lib/shared/phone-name";
 import { RateLimitError } from "../../lib/data/rate-limit";
 import { asyncDb } from "../../lib/data/async-db";
@@ -57,13 +56,11 @@ export async function mutatePhone(_previous: MutationResult, form: FormData): Pr
         ? `Stop accepted for ${result.stopped} phones. ${result.errors[0]}`
         : `Stopped ${result.stopped} phones. Your codespaces keep them.`;
     } else if (operation === "create") {
-      const idle = form.get("idleTimeoutMin");
-      const minutes = parseIdle(idle);
-      if (minutes === null) throw new PhoneInputError(`Enter an idle timeout from ${IDLE_MIN} to ${IDLE_MAX} minutes.`);
-      const playStore = form.get("playStore") === "1";
+      const defaultIdle = form.has("idleTimeoutMin") ? undefined : (await userSettings(asyncDb(), user.id)).default_idle_min;
+      const result = formCreation(form, defaultIdle, templateRepository);
+      if (result.issue) throw new PhoneInputError(result.issue.message);
       id = await phoneControl().create(user.id, {
-        ...templateRepository(playStore), machine: PHONE_MACHINE.name, idleTimeoutMin: minutes, playStore,
-        devicePreset: devicePreset(form.get("devicePreset"))?.id ?? DEFAULT_DEVICE_PRESET,
+        ...result.input,
         clientIp: clientIp(new Request("http://action", { headers: await headers() })),
         // The New phone button: a person waits, so an empty home screen gets one Android restart.
         homeRepair: true,
@@ -116,6 +113,9 @@ export async function phoneCreationOptions() {
   const user = await requireUser();
   try {
     const machines = await phoneControl().machines(user.id, templateRepository().repository);
+    if (!machines.some(machine => machine.name === PHONE_MACHINE.name)) {
+      throw new PhoneInputError("The selected machine is unavailable for this repository.");
+    }
     return { machines, settings: await userSettings(asyncDb(), user.id), message: "" };
   } catch (error) {
     return { machines: [], settings: await userSettings(asyncDb(), user.id), message: error instanceof GitHubError || error instanceof PhoneInputError
