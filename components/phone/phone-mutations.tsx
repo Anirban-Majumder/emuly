@@ -66,9 +66,11 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
   const [dismissed, setDismissed] = useState<object | null>(null);
   const [result, action, pending] = useActionState(mutatePhone, { message: "" });
   const router = useRouter();
+  const creationError = useRef<HTMLParagraphElement>(null);
   // A created phone opens its page at once. The link below stays as a fallback.
   useEffect(() => {
     if (result.phoneId) router.push(phoneHref(result.phoneId));
+    else if (result.message) creationError.current?.focus();
   }, [result, router]);
   return <>
     <Button onClick={() => { void show(); }}>New phone</Button>
@@ -87,6 +89,8 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
           {stopped === 1 ? "1 stopped phone uses" : `${stopped} stopped phones use`} storage.{" "}
           <InfoTip label="About storage">GitHub bills storage for stopped codespaces. Delete the phones you do not need.</InfoTip>
         </p>}
+        {result.message && !result.phoneId && dismissed !== result &&
+          <p ref={creationError} tabIndex={-1} role="status" aria-label={result.message} className={s.createError}>{result.message}</p>}
         <fieldset className={s.idleField}>
           <legend>Phone type</legend>
           <p className={s.createHint} id="phone-compatibility">All phone types run Android {ANDROID_VERSION} with or without Google Play.</p>
@@ -116,7 +120,7 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
           </p>
           <Button disabled={pending}>{pending ? "Creating…" : running ? "Start another" : "Create phone"}</Button>
         </div>
-        {result.message && dismissed !== result && <p role="status" className={result.phoneId ? s.createHint : s.createError}>{result.message}</p>}
+        {result.phoneId && dismissed !== result && <p role="status" className={s.createHint}>{result.message}</p>}
         {result.message && dismissed !== result && !result.phoneId && !(result.refused && running) && /hour|quota|billing|spending/i.test(result.message) && <p className={s.createHint}><a href="https://github.com/settings/billing/usage" target="_blank" rel="noreferrer">Check exact usage on GitHub</a>, then try again.</p>}
         {result.phoneId && <Link href={phoneHref(result.phoneId)}>Open phone</Link>}
       </form>}
