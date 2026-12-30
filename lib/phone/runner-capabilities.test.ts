@@ -196,6 +196,20 @@ test("130-A4: with one store, a forget from Apps clears the entry of the stream 
   assert.equal(apps.calls, 2, "another phone of this user keeps its entry");
 });
 
+test("130-A4: a report that was forgotten or replaced during a failed question is not used again", async () => {
+  for (const meanwhile of ["forget", "replace"]) {
+    let fail!: (response: Response) => void;
+    const runner = fakeRunner(report(["appsInventory"], 60));
+    await listOf(runner.cache, 7, "p1");
+    runner.answer = () => new Promise<Response>(resolve => { fail = resolve; });
+    const late = runner.cache.report(7, "p1", ["appsInventory"], ["apkUpload"]);
+    if (meanwhile === "forget") runner.cache.forget(7, "p1");
+    else { runner.answer = report(FULL); await listOf(runner.cache, 7, "p1", ["apkUpload"]); }
+    fail(new Response("down", { status: 502 }));
+    assert.equal((await late).status, "failed", meanwhile);
+  }
+});
+
 test("130-A4: an answer that was on its way during a forget is not kept", async () => {
   let reply!: (response: Response) => void;
   const runner = fakeRunner(() => new Promise<Response>(resolve => { reply = resolve; }));

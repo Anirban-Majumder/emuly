@@ -48,8 +48,8 @@ export function createRunnerCapabilities(health: Health, now: () => number = Dat
     if (kept && (!isOld(kept) || hasAll(kept, wants))) return kept;
     const asked = now(), forgets = store.forgets;
     const fresh = await health(userId, id).then(readReport).catch(error => { if (kept) return FAILED; throw error; });
-    // Only a wanted name was missing, so the kept report still serves this call.
-    if (kept && fresh.status !== "ok") return kept;
+    // Only a wanted name was missing, so the kept report still serves this call, unless an update dropped or replaced it meanwhile.
+    if (kept && fresh.status !== "ok" && entries.get(key) === hit) return kept;
     // A forget for any phone counts. That costs one more /health at most, and needs no list of open requests.
     if (fresh.status === "ok" && store.forgets === forgets) keep(key, fresh, asked);
     return fresh;
