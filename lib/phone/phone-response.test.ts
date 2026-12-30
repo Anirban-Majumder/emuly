@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APK_MAX_BYTES, installFinished } from "./phone-apps-contract.ts";
-import { PhoneResponseError, parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened,
+import { PhoneResponseError, formatAppsActionError, parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened,
   parseFileFetch, parsePhoneError, parseRunnerUpdate, parseStreamTicket, readPhoneResponse } from "./phone-response.ts";
 
 const operation = { id: "11111111-1111-4111-8111-111111111111", source: "upload", filename: "app.apk",
@@ -94,4 +94,44 @@ test("old runner names become the API code where runner replies enter", () => {
   const fetch = parseFileFetch({ id: "00000000-0000-0000-0000-000000000000", url_host: "a.example", dest: "/sdcard/a", stage: "failed",
     bytes_received: 0, total_bytes: null, error_code: "rate_limit", created_at: "x", updated_at: "x", can_cancel: false });
   assert.equal(fetch.error_code, "rate_limited");
+});
+
+test("Apps action error formatter distinguishes unsupported actions, outdated runners and failed checks", async () => {
+  const withAlt = formatAppsActionError({
+    phoneId: "p-1",
+    action: "APK upload",
+    reason: "unsupported",
+    alternative: "Install from an HTTPS URL instead.",
+  });
+  assert.equal(withAlt.status, 422);
+  assert.deepEqual(withAlt.body, {
+    error: "unsupported_action",
+    message: "APK upload is not supported on this phone. Install from an HTTPS URL instead.",
+  });
+  assert.deepEqual(parsePhoneError(withAlt.body), withAlt.body);
+
+  const withoutAlt = formatAppsActionError({
+    phoneId: "p-1",
+    action: "APK upload",
+    reason: "unsupported",
+    alternative: "   ",
+  });
+  assert.equal(withoutAlt.status, 422);
+  assert.deepEqual(withoutAlt.body, {
+    error: "unsupported_action",
+    message: "APK upload is not supported on this phone.",
+  });
+  assert.deepEqual(parsePhoneError(withoutAlt.body), withoutAlt.body);
+
+  const outdated = formatAppsActionError({ phoneId: "p-1", action: "File fetch", reason: "outdated" });
+  assert.equal(outdated.status, 503);
+  assert.equal(outdated.body.error, "runner_update_required");
+  assert.match(outdated.body.message, /POST \/v1\/phones\/p-1\/apps\/update/);
+  assert.deepEqual(parsePhoneError(outdated.body), outdated.body);
+
+  const failed = formatAppsActionError({ phoneId: "p-1", action: "APK upload", reason: "unknown" });
+  assert.equal(failed.status, 502);
+  assert.equal(failed.body.error, "connection_unavailable");
+  assert.match(failed.body.message, /nothing was done\. Try again/);
+  assert.deepEqual(parsePhoneError(failed.body), failed.body);
 });

@@ -9,7 +9,7 @@ import { sharedAppAdmission } from "../../../../../lib/phone/app-admission";
 import { withLease } from "../../../../../lib/data/coordination";
 import { recordPhoneAgentAction, recordPhoneInstall } from "../../../../../lib/phone/phone-activity";
 import { addRelayBytes, recordInstallRoute, recordLateTicket, relayAllowance, relayDailyLimit, relayUploads } from "@/lib/phone/relay-quota";
-import { appsRunnerGate } from "@/lib/phone/apps-runner-gate";
+import { appsCheck, appsRunnerGate, directChunkGate } from "@/lib/phone/apps-runner-gate";
 import { withApiUsage } from "@/lib/diagnostics/api-usage-route";
 import { directChunks } from "@/lib/phone/direct-stream";
 
@@ -25,8 +25,7 @@ const handle = createPhoneAppsApi({ user: getUser, phone: findPhone, action: rec
     console.error("[relay-quota] upload count failed, allowing the upload", error);
     return undefined;
   }) },
-  // Old runners have no CORS on the direct port, so only a runner with `directChunk` gets a ticket.
-  direct: async input => (await runnerCapabilities.get(input.userId, input.phoneId, ["directChunk"])).includes("directChunk") ? directChunks(input) : { missing: "old_runner" },
+  direct: directChunkGate(runnerCapabilities, directChunks), check: appsCheck(runnerCapabilities),
   sharedAdmission: {
   current: (...args) => sharedAppAdmission(asyncDb()).current(...args),
   claim: (...args) => sharedAppAdmission(asyncDb()).claim(...args),

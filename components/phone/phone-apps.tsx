@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { TimeAgo } from "@/components/ui/event-time";
 import { APK_CHUNK_BYTES, APK_MAX_BYTES, installFinished, type AppInstall, type AppInstallStage, type InstalledApp } from "@/lib/phone/phone-apps-contract";
-import { parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened, parsePhoneError, parseRunnerUpdate, readPhoneResponse } from "@/lib/phone/phone-response";
+import { parseAppInventory, parseAppInstall, parseAppInstalls, parseAppOpened, parsePhoneError, parseRunnerUpdate, parseUnavailable, readPhoneResponse, type UnavailableControls } from "@/lib/phone/phone-response";
 import { backstopDue, installForPanel } from "@/lib/phone/install-view";
 import s from "@/components/phone/phone-apps.module.css";
 
@@ -57,6 +57,14 @@ function markDirectOff(id: string) {
   try { sessionStorage.setItem(directOffKey(id), String(Date.now() + DIRECT_RETRY_MS)); } catch {}
 }
 
+/** What each control does, to complete "Update this phone to …". */
+const CONTROLS = { list: "see its apps", open: "open apps", url_install: "install from a link", apk_upload: "upload an APK" };
+type Control = keyof UnavailableControls;
+type ApiError = Error & { code?: string; limitBytes?: number; fixPath?: string; unavailable?: UnavailableControls };
+/** The API's text for an old phone names API calls. The panel has its own update button. */
+const reasonFor = (control: keyof typeof CONTROLS, error: { error: string; message: string }) =>
+  error.error === "runner_update_required" ? `Update this phone to ${CONTROLS[control]}.` : error.message;
+
 /** The install icon: an upload arrow into a tray. */
 const heroIcon = <svg viewBox="0 0 24 24" fill="none"><path d="M12 15.5V5m0 0-4 4m4-4 4 4M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 
@@ -67,13 +75,14 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   const [error, setError] = useState("");
   /** The APK name when the daily relay limit refused it: shows the box with the agent prompt. */
   const [quota, setQuota] = useState<{ file: string; limitMb: number | null; needsUpdate: boolean } | null>(null);
-  const [inventoryError, setInventoryError] = useState("");
+  const [inventoryError, setInventoryError] = useState<{ error: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState("");
   const [dragging, setDragging] = useState(false);
   const [opening, setOpening] = useState("");
   const [notice, setNotice] = useState("");
-  const [needsUpdate, setNeedsUpdate] = useState(false);
+  /** The controls that this phone cannot serve. The app list brings them, so no click and no extra request is needed. */
+  const [unavailable, setUnavailable] = useState<UnavailableControls>({});
   const [updating, setUpdating] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
@@ -93,20 +102,32 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       // limit_bytes comes with relay_quota_exceeded, so the limit box shows the server's real limit.
       const result = await readPhoneResponse(response, value => ({ ...parsePhoneError(value),
         limitBytes: Number((value as { limit_bytes?: unknown }).limit_bytes) || undefined,
-        fixPath: String((value as { fix?: { path?: unknown } }).fix?.path ?? "") }));
-      if (result.error === "runner_update_required") setNeedsUpdate(true);
-      throw Object.assign(new Error(result.message), { code: result.error, limitBytes: result.limitBytes, fixPath: result.fixPath });
+        fixPath: String((value as { fix?: { path?: unknown } }).fix?.path ?? ""), unavailable: parseUnavailable(value) }));
+      throw Object.assign(new Error(result.message), { code: result.error, limitBytes: result.limitBytes, fixPath: result.fixPath, unavailable: result.unavailable });
     }
     return readPhoneResponse(response, parse);
   }, [base]);
+  /** True when the phone cannot do this at all. Its control then shows the reason, and a retry is no help. */
+  const refusedFor = (control: Control, cause: unknown) => {
+    const { code = "", message } = cause as ApiError;
+    if (code !== "runner_update_required" && code !== "unsupported_action") return false;
+    setUnavailable(current => ({ ...current, [control]: { error: code, message } }));
+    return true;
+  };
   const json = (value: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
 
   const refresh = useCallback(async () => {
     if (!ready) return;
     try {
-      const result = await api("apps", parseAppInventory);
-      if (alive.current) { setApps(result.apps); setInventoryError(""); }
-    } catch (cause) { if (alive.current) setInventoryError(cause instanceof Error ? cause.message : "Could not load apps."); }
+      const result = await api("apps", value => ({ apps: parseAppInventory(value).apps, unavailable: parseUnavailable(value) }));
+      if (alive.current) { setApps(result.apps); setInventoryError(null); setUnavailable(result.unavailable); }
+    } catch (cause) {
+      if (!alive.current) return;
+      const { code = "", message, unavailable: refused } = cause as ApiError;
+      setInventoryError({ error: code, message: message || "Could not load apps." });
+      // A failed check says nothing about the controls, so they stay as they are.
+      if (code === "runner_update_required" || code === "unsupported_action") setUnavailable(refused ?? {});
+    }
   }, [api, ready]);
   const refreshOperation = useCallback(async () => {
     if (!ready) return;
@@ -119,7 +140,10 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
         setError("");
         if (latest && installFinished(latest.stage)) void refresh();
       }
-    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : "Status unavailable."); }
+    } catch (cause) {
+      // An old phone: the app list brings the update box, which says more.
+      if (alive.current && (cause as ApiError).code !== "runner_update_required") setError(cause instanceof Error ? cause.message : "Status unavailable.");
+    }
   }, [api, ready, refresh]);
 
   useEffect(() => {
@@ -286,8 +310,10 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
         const { limitBytes, fixPath } = cause as { limitBytes?: number; fixPath?: string };
         // An old runner takes no direct chunks, from the browser or the CLI: the fix is the phone update, not an agent.
         const needsUpdate = Boolean(fixPath?.endsWith("/apps/update"));
-        if (needsUpdate) setNeedsUpdate(true);
+        if (needsUpdate) setUnavailable(current => ({ ...current, apk_upload: { error: "runner_update_required", message: "" } }));
         pending.current = null; setQuota({ file: request.file?.name ?? "app.apk", limitMb: limitBytes ? Math.floor(limitBytes / 1048576) : null, needsUpdate });
+      } else if (alive.current && !abort.signal.aborted && refusedFor(request.file ? "apk_upload" : "url_install", cause)) {
+        pending.current = null;
       } else if (alive.current && !abort.signal.aborted) setError(cause instanceof Error ? cause.message : "Connection unavailable. Refresh status.");
     } finally {
       transferRunning.current = false;
@@ -311,37 +337,41 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   async function openApp(packageId: string) {
     setOpening(packageId); setNotice("");
     try { await api("apps/open", parseAppOpened, json({ packageId })); setNotice(`Opened ${packageId}.`); }
-    catch (cause) { setNotice(cause instanceof Error ? cause.message : "Could not open app."); }
+    catch (cause) { if (!refusedFor("open", cause)) setNotice(cause instanceof Error ? cause.message : "Could not open app."); }
     finally { setOpening(""); }
   }
   async function updateRunner() {
     setUpdating(true); setError("");
     try {
       const result = await api("apps/update", parseRunnerUpdate, { method: "POST" });
-      if (result.status === "ready") { setNeedsUpdate(false); setNotice("App installation is ready."); void refresh(); void refreshOperation(); }
+      if (result.status === "ready") { setUnavailable({}); setInventoryError(null); setNotice("The phone is up to date."); void refresh(); void refreshOperation(); }
       else setNotice("Updating phone support. Select Check update again in a few seconds. The live screen may reconnect.");
     } catch { setError("Phone update status is unavailable. Check the update again."); }
     finally { setUpdating(false); }
   }
-  const blocked = !ready || busy || active || needsUpdate;
+  const blocked = !ready || busy || active;
   /** Why the controls are inert; shown as a tooltip on the blocked areas. */
   const blockedReason = !ready ? "Start the phone first to install apps."
-    : needsUpdate ? "Update the phone before installing apps."
     : "Wait for the current installation to finish.";
+  /** Why this phone cannot serve a control. The control stays in the tab order, so a keyboard and a screen reader get it. */
+  const reasons = Object.fromEntries(Object.entries(unavailable).map(([control, error]) => [control, reasonFor(control as Control, error)])) as { [C in Control]?: string };
+  const needsUpdate = [inventoryError, ...Object.values(unavailable)].some(error => error?.error === "runner_update_required");
+  const reasonId = (control: Control) => `apps-${control}-reason-${id}`;
+  const refusedProps = (control: Control) => reasons[control] ? { "aria-disabled": true, "aria-describedby": reasonId(control) } as const : {};
   /** When a finished operation ended, so a restored record does not read as a new failure. */
   const endedAt = operation && !active ? operation.updatedAt ?? operation.createdAt : undefined;
   // The pieces of the panel.
   const onDrop = (event: DragEvent) => {
     event.preventDefault(); setDragging(false);
-    if (blocked) return;
+    if (blocked || reasons.apk_upload) return;
     if (event.dataTransfer.files.length !== 1) { setError("Drop one APK at a time."); return; }
     void install(event.dataTransfer.files[0]);
   };
   const dropHandlers = {
-    onDragOver: (event: DragEvent) => { event.preventDefault(); if (!blocked) setDragging(true); },
+    onDragOver: (event: DragEvent) => { event.preventDefault(); if (!blocked && !reasons.apk_upload) setDragging(true); },
     onDragLeave: () => setDragging(false), onDrop,
   };
-  const fileInput = <input ref={input} className={s.file} type="file" accept=".apk,application/vnd.android.package-archive" disabled={blocked}
+  const fileInput = <input ref={input} className={s.file} type="file" accept=".apk,application/vnd.android.package-archive" disabled={blocked || Boolean(reasons.apk_upload)}
     aria-label="Choose an APK" onChange={event => {
       const file = event.target.files?.[0]; event.target.value = "";
       if (file) void install(file);
@@ -357,7 +387,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
   </svg>;
 
   const updateBox = needsUpdate && <div className={s.update}>
-    <p>Update this phone to enable app installation. The live screen may reconnect.</p>
+    <p>Update this phone to use all app features. The live screen may reconnect.</p>
     <Button type="button" tiny disabled={updating || !ready} onClick={() => { void updateRunner(); }}>{updating ? "Checking update…" : "Check update"}</Button>
   </div>;
   // The agent's CLI sends chunks straight to the phone, so the relay limit never applies to it.
@@ -370,17 +400,19 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     <p>Daily {quotaLimit}upload limit reached. Ask your agent to install it: it has no limit.</p>
     <CopyButton text={quotaPrompt} label="Copy prompt" toast="Prompt copied. Paste it into your coding agent" />
   </div>;
-  const errorBox = error && <div className={s.alert} role="alert">
+  // Both reads fail alike when the phone does not answer: say it once.
+  const errorBox = error && error !== inventoryError?.message && <div className={s.alert} role="alert">
     <p>{error}</p>
     {pending.current && <Button type="button" tiny variant="ghost" disabled={!ready || busy} onClick={() => { void install(undefined, true); }}>Retry connection</Button>}
   </div>;
-  const urlForm = <form className={s.url} onSubmit={(event: FormEvent) => { event.preventDefault(); void install(); }}>
+  const urlForm = <form className={s.url} onSubmit={(event: FormEvent) => { event.preventDefault(); if (!reasons.url_install) void install(); }}>
     <div className={`${s.group} ${blocked ? s.blocked : ""}`} title={blocked ? blockedReason : undefined}>
       <span className={s.groupIcon}>{linkIcon}</span>
-      <input id={`apk-url-${id}`} type="url" value={url} required maxLength={4096} disabled={blocked} aria-label="APK link"
+      <input id={`apk-url-${id}`} type="url" value={url} required maxLength={4096} disabled={blocked} readOnly={Boolean(reasons.url_install)} aria-label="APK link" {...refusedProps("url_install")}
         placeholder="Paste a direct .apk link" autoComplete="off" spellCheck={false} onChange={event => setUrl(event.target.value)} />
-      <button type="submit" className={s.groupBtn} disabled={blocked || !url.trim()}>Install</button>
+      <button type="submit" className={s.groupBtn} disabled={blocked || (!url.trim() && !reasons.url_install)} {...refusedProps("url_install")}>Install</button>
     </div>
+    {reasons.url_install && <small id={reasonId("url_install")} className={s.reason}>{reasons.url_install}</small>}
   </form>;
   const operationCard = operation && <article className={s.opCard} aria-label="Installation progress">
     <div className={s.opHead}>
@@ -411,13 +443,14 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
     </div>
   </div>;
   const appsBody = <>
-    {inventoryError && <div className={s.alert} role="alert"><p>{inventoryError}</p></div>}
+    {inventoryError && <div className={s.alert} role="alert"><p>{reasonFor("list", inventoryError)}</p></div>}
     {!inventoryError && apps === null && <ul className={s.list} aria-hidden="true">{[0, 1, 2].map(n => <li key={n} className={s.skel}><span className={s.appIcon} /><span className={s.skelLine} /></li>)}</ul>}
     {!inventoryError && apps?.length === 0 && <div className={s.emptyState}>
       <span className={s.emptyIcon}>{gridIcon}</span>
       <p>No apps yet</p>
       <small>Apps you install appear here.</small>
     </div>}
+    {apps && apps.length > 0 && reasons.open && <p id={reasonId("open")} className={s.status}>{reasons.open}</p>}
     {apps && apps.length > 0 && <ul className={s.list}>{apps.map(app => <li key={app.packageId}>
       {/* A monogram, not the real icon: the runner does not send icons (adaptive icons need an on-device renderer). */}
       <span className={s.appIcon} aria-hidden="true" data-hue={hue(app.packageId)}>{monogram(app.packageId)}</span>
@@ -427,7 +460,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       </p>
       <div className={s.appAction}>
       {app.launchable
-        ? <button type="button" className={s.openBtn} disabled={!ready || !!opening} onClick={() => { void openApp(app.packageId); }}>{opening === app.packageId ? "Opening…" : "Open"}</button>
+        ? <button type="button" className={s.openBtn} disabled={!ready || !!opening} {...refusedProps("open")} onClick={() => { if (!reasons.open) void openApp(app.packageId); }}>{opening === app.packageId ? "Opening…" : "Open"}</button>
         : <span className={s.chip} title="This app has no launcher icon">Background</span>}
       </div>
     </li>)}</ul>}
@@ -444,8 +477,8 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       <div className={`${s.hero} ${dragging ? s.dragging : ""} ${blocked ? s.off : ""}`} title={blocked ? blockedReason : undefined} {...dropHandlers}>
         <span className={s.heroIcon} aria-hidden="true">{heroIcon}</span>
         <p className={s.heroTitle}>Install an app</p>
-        <small>Drop an APK here, up to 1 GB</small>
-        <Button type="button" tiny disabled={blocked} onClick={() => input.current?.click()}>Choose APK</Button>
+        <small id={reasonId("apk_upload")}>{reasons.apk_upload ?? "Drop an APK here, up to 1 GB"}</small>
+        <Button type="button" tiny disabled={blocked} {...refusedProps("apk_upload")} onClick={() => { if (!reasons.apk_upload) input.current?.click(); }}>Choose APK</Button>
         {fileInput}
         <div className={s.or}><span>or</span></div>
         {urlForm}

@@ -3,7 +3,7 @@ import { json, readJsonObject } from "../http.ts";
 import { AGENT_FEED_MAX_MS, AGENT_TICKET_TTL_MS } from "../../phone/runner/direct-ticket.mjs";
 import { readAgentNote } from "./agent-note.ts";
 import { phoneNotReady } from "./phone-not-ready.ts";
-import { runnerUpdateMessage } from "./phone-response.ts";
+import { checkActions, type Capabilities } from "./apps-runner-gate.ts";
 import type { PhoneFacts } from "./phone-stage.ts";
 import type { AgentTicketInput } from "./direct-ticket.ts";
 import { AGENT_QUALITIES, feedQuality, type AgentQuality } from "./feed-quality.ts";
@@ -31,7 +31,7 @@ export function createAgentStreamApi({ user, phone, capabilities, direct, baseUr
   user: () => Promise<Identity | null>;
   phone: (userId: number, id: string) => Promise<StoredPhone | undefined>;
   /** The runner's capabilities: a cached /health (runner-capabilities.ts). */
-  capabilities: { get(userId: number, id: string, needs: readonly string[]): Promise<readonly string[]> };
+  capabilities: Capabilities;
   /** The direct URL with a ticket, or undefined when the agent must use the relay. */
   direct: (input: AgentTicketInput & { boot?: string | null }) => Promise<{ url: string } | undefined>;
   baseUrl: () => string;
@@ -56,9 +56,8 @@ export function createAgentStreamApi({ user, phone, capabilities, direct, baseUr
         const { body, headers } = phoneNotReady(id, stored);
         return json(body, 409, headers);
       }
-      if (!(await capabilities.get(identity.id, id, ["agentStream"])).includes("agentStream")) {
-        return json({ error: "runner_update_required", message: runnerUpdateMessage(id, "The live feed") }, 503);
-      }
+      const refused = await checkActions(capabilities, identity.id, id, ["live_feed"]);
+      if (refused) return json(refused.body, refused.status);
       const feed = await direct({ codespaceName: stored.codespace_name, phoneId: id, userId: identity.id,
         keyId: identity.agentKeyId ?? 0, quality: options.quality, control: options.control, boot: stored.android_started_at });
       await record(identity, id, feed ? "direct" : "relay", options, request);

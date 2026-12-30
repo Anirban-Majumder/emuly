@@ -8,11 +8,12 @@ import { unknownRouteBody } from "../v1-routes.ts";
 import { crossOrigin } from "../auth/origin.ts";
 import { INSTALL_ABIS, APK_CHUNK_BYTES, APK_MAX_BYTES, installFinished } from "./phone-apps-contract.ts";
 import type { AppsPath, AppsRequest } from "./phone-link.ts";
+import type { AppsCaller } from "./apps-runner-gate.ts";
 import type { sharedAppAdmission } from "./app-admission.ts";
 import { readAgentNote } from "./agent-note.ts";
 import { cleanHash } from "./clean-hash.ts";
 import { DIRECT_DEFAULT_BYTES, directErrorOf, directRequiredBody, relayFallback, relayQuotaBody, type RelayAllowance, type RelayUploads } from "./relay-quota.ts";
-import { PhoneResponseError, parseAppsResponse, parseFileFetch, parseFileFetches, parsePhoneError, parseRunnerUpdate, readPhoneResponse } from "./phone-response.ts";
+import { PhoneResponseError, type FormattedPhoneError, type UnavailableControls, parseAppsResponse, parseFileFetch, parseFileFetches, parsePhoneError, parseRunnerUpdate, readPhoneResponse } from "./phone-response.ts";
 
 type Phone = { state: string; android_state: string; codespace_name?: string | null; android_started_at?: string | null };
 /** A direct chunk URL and ticket for a browser upload (lib/phone/direct-stream.ts). */
@@ -101,12 +102,14 @@ export type InstallLog = (entry: { userId: number; phoneId: string; message: str
 export type InstallRouteLog = (entry: { phoneId: string; operationId: string; sentVia: "relay" | "gh_ssh"; directError: string }) => Promise<void>;
 
 /** One authorization boundary for inventory, operations, binary upload and launch. */
-export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmission, action, direct, relay, log, logRoute, logLateTicket }: {
+export function createPhoneAppsApi({ user, phone, runner, check, upgrade, sharedAdmission, action, direct, relay, log, logRoute, logLateTicket }: {
   user: () => Promise<{ id: number; authKind?: "session" | "agent"; agentKeyId?: number } | null>;
   /** An activity row for an agent's file fetch, with its X-Emuly-Note. Agent keys only. */
   action?: (call: { userId: number; phoneId: string; agentKeyId: number; label: string; command: string; note: string | null }) => void | Promise<void>;
   phone: (userId: number, id: string) => Phone | undefined | Promise<Phone | undefined>;
   runner: (userId: number, id: string, path: AppsPath, options: AppsRequest) => Promise<Response>;
+  /** The feature check (apps-runner-gate.ts). It runs nothing on the phone. */
+  check?: (userId: number, id: string, path: AppsPath, options: AppsRequest, caller: AppsCaller) => Promise<{ refused?: FormattedPhoneError; unavailable?: UnavailableControls }>;
   upgrade?: (userId: number, id: string) => Promise<{ status: string }>;
   sharedAdmission?: ReturnType<typeof sharedAppAdmission>;
   /**
@@ -189,20 +192,6 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         options.offset = Number(request.headers.get("x-upload-offset"));
         options.digest = String(cleanHash(request.headers.get("x-chunk-sha256") ?? ""));
         if (!/^\d+$/.test(request.headers.get("x-upload-offset") ?? "") || !Number.isSafeInteger(options.offset) || !/^[a-f0-9]{64}$/.test(options.digest)) bad(400, "Invalid upload offset or digest.");
-        // Only relay APK chunks count against the daily limit. Refuse before reading, so Vercel takes no more bytes.
-        const allowance = await relay?.allowance(identity.id);
-        // A refused chunk ends the install: an operation left in "uploading" would hold one of the two install slots.
-        const refuse = async (allowed: RelayAllowance) => {
-          try { await runner(identity.id, id, `/app-installs/${resource![1]}/cancel`, { method: "POST", signal: request.signal }); } catch {}
-          if (sharedAdmission && admissionKey) { try { await sharedAdmission.release(identity.id, id, admissionKey); } catch {} }
-          else admission.delete(admissionId);
-          return quotaReply(identity.id, id, allowed, Boolean(direct && stored.codespace_name), false);
-        };
-        const declared = Number(request.headers.get("content-length")) || 1;
-        if (allowance && allowance.left < declared) return await refuse(allowance);
-        options.bytes = await readBounded(request, APK_CHUNK_BYTES);
-        if (!options.bytes.length) bad(400, "Empty upload chunk.");
-        if (allowance && allowance.left < options.bytes.length) return await refuse(allowance);
       } else if (request.method === "POST" && route === "file-fetches") {
         if (!request.headers.get("content-type")?.startsWith("application/json")) bad(415, "Expected JSON.");
         let input;
@@ -242,21 +231,44 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
           if (input.allowDowngrade !== undefined && typeof input.allowDowngrade !== "boolean") bad(400, "allowDowngrade must be true or false.", { field: "allowDowngrade" });
           if (input.grantPermissions !== undefined && typeof input.grantPermissions !== "boolean") bad(400, "grantPermissions must be true or false.", { field: "grantPermissions" });
           if (input.abi !== undefined && !INSTALL_ABIS.has(input.abi)) bad(400, "Unknown ABI.", { field: "abi", allowed: [...INSTALL_ABIS] });
-          // Check the whole body before the claim: a bad request must not touch the slot of an install that runs.
-          if (sharedAdmission) {
-            if (!await sharedAdmission.claim(identity.id, id, input.key)) bad(429, "Two installations are already active. Refresh their status first.");
-            claimed = { userId: identity.id, key: input.key, previous: admissionKey };
-            admissionKey = input.key;
-          } else {
-          for (const [key, item] of admission) if (item.expires < Date.now()) admission.delete(key);
-          const previous = admission.get(admissionId);
-          if ((!previous || previous.key !== input.key) && [...admission.values()].filter(item => item.userId === identity.id).length >= 2) bad(429, "Two installations are already active. Refresh their status first.");
-          admission.set(admissionId, { userId: identity.id, key: input.key, expires: Date.now() + 1_800_000 });
-          }
           const flags = { ...(input.allowDowngrade ? { allowDowngrade: true } : {}),
             ...(input.grantPermissions ? { grantPermissions: true } : {}), ...(input.abi ? { abi: input.abi } : {}) };
           options.json = input.source === "upload" ? { source: "upload", key: input.key, filename: input.filename, totalBytes: input.totalBytes, ...(input.sha256 ? { sha256: input.sha256 } : {}), ...flags }
             : { source: "url", key: input.key, url: input.url, ...flags };
+        }
+      }
+      // Before the claim and before the chunk is read: a refused request must change nothing, and must not touch the
+      // slot of an install that runs.
+      const { refused, unavailable } = await check?.(identity.id, id, `/${route}` as AppsPath, options,
+        { agent: identity.authKind === "agent", panel: route === "apps" && identity.authKind !== "agent" }) ?? {};
+      const controls = unavailable ? { unavailable } : {};
+      if (refused) return Response.json({ ...refused.body, ...controls }, { status: refused.status, headers });
+      if (request.method === "PUT") {
+        // Only relay APK chunks count against the daily limit. Refuse before reading, so Vercel takes no more bytes.
+        const allowance = await relay?.allowance(identity.id);
+        // A refused chunk ends the install: an operation left in "uploading" would hold one of the two install slots.
+        const refuse = async (allowed: RelayAllowance) => {
+          try { await runner(identity.id, id, `/app-installs/${resource![1]}/cancel`, { method: "POST", signal: request.signal }); } catch {}
+          if (sharedAdmission && admissionKey) { try { await sharedAdmission.release(identity.id, id, admissionKey); } catch {} }
+          else admission.delete(admissionId);
+          return quotaReply(identity.id, id, allowed, Boolean(direct && stored.codespace_name), false);
+        };
+        const declared = Number(request.headers.get("content-length")) || 1;
+        if (allowance && allowance.left < declared) return await refuse(allowance);
+        options.bytes = await readBounded(request, APK_CHUNK_BYTES);
+        if (!options.bytes.length) bad(400, "Empty upload chunk.");
+        if (allowance && allowance.left < options.bytes.length) return await refuse(allowance);
+      } else if (request.method === "POST" && route === "app-installs") {
+        const key = String(options.json!.key);
+        if (sharedAdmission) {
+          if (!await sharedAdmission.claim(identity.id, id, key)) bad(429, "Two installations are already active. Refresh their status first.");
+          claimed = { userId: identity.id, key, previous: admissionKey };
+          admissionKey = key;
+        } else {
+          for (const [phoneKey, item] of admission) if (item.expires < Date.now()) admission.delete(phoneKey);
+          const previous = admission.get(admissionId);
+          if ((!previous || previous.key !== key) && [...admission.values()].filter(item => item.userId === identity.id).length >= 2) bad(429, "Two installations are already active. Refresh their status first.");
+          admission.set(admissionId, { userId: identity.id, key, expires: Date.now() + 1_800_000 });
         }
       }
       const response = await runner(identity.id, id, `/${route}` as AppsPath, options);
@@ -285,7 +297,7 @@ export function createPhoneAppsApi({ user, phone, runner, upgrade, sharedAdmissi
         return Response.json(fetched, { status: response.ok && route === "file-fetches" && request.method === "POST" ? 202 : response.status, headers });
       }
       const payload = response.ok
-        ? await readPhoneResponse(response, value => parseAppsResponse(value, route, request.method))
+        ? await readPhoneResponse(response, value => ({ ...parseAppsResponse(value, route, request.method), ...controls }))
         : await readPhoneResponse(response, parsePhoneError);
       const release = async () => {
         if (sharedAdmission && admissionKey) await sharedAdmission.release(identity.id, id, admissionKey);

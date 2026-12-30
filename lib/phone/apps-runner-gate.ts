@@ -1,24 +1,51 @@
-import { runnerUpdateMessage } from "./phone-response.ts";
+import type { DirectMissing } from "./direct-stream.ts";
+import { appsActions, needsOf, refusalError, refusalOf, unavailableControls, PANEL_ACTIONS, type PhoneAction } from "./phone-actions.ts";
+import type { RunnerReport } from "./runner-capabilities.ts";
 
-type Capabilities = { get(userId: number, id: string, needs: readonly string[]): Promise<readonly string[]> };
+export type Capabilities = { report(userId: number, id: string, needs: readonly string[]): Promise<RunnerReport> };
+/** `agent`: it has an agent key. `panel`: the Apps panel reads the app list and wants to know about its controls. */
+export type AppsCaller = { agent: boolean; panel: boolean };
+type Json = { json?: Record<string, unknown> } | undefined;
+
+/** The kept report, or a new one when a needed capability is missing. Null: the phone gave no answer. */
+const reportFor = (capabilities: Capabilities, userId: number, id: string, needs: readonly string[]) =>
+  capabilities.report(userId, id, needs).catch(() => null);
+
+/** The refusal for these actions, or undefined when the runner can do them all. It runs nothing on the phone. */
+export async function checkActions(capabilities: Capabilities, userId: number, id: string, actions: readonly PhoneAction[]) {
+  const report = await reportFor(capabilities, userId, id, needsOf(actions));
+  const refusal = refusalOf(report, actions);
+  return refusal && refusalError(refusal, { id, report, actions, agent: false });
+}
 
 /**
- * The Apps route's runner call. It reads the cached runner capabilities (not a /health call per
- * request or upload chunk) and refuses with runner_update_required when the runner is too old.
+ * The feature check of the Apps API, before it claims an install slot or reads a chunk. It reads the kept runner
+ * report, not /health per request or upload chunk. For the panel, one report also answers for its controls.
  */
+export const appsCheck = (capabilities: Capabilities) => async (userId: number, id: string, path: string, options: Json, { agent, panel }: AppsCaller) => {
+  const actions = appsActions(path, options?.json);
+  const report = await reportFor(capabilities, userId, id, needsOf(panel ? [...actions, ...PANEL_ACTIONS] : actions));
+  const refusal = refusalOf(report, actions);
+  return { refused: refusal && refusalError(refusal, { id, report, actions, json: options?.json, agent }), unavailable: panel ? unavailableControls(id, report) : undefined };
+};
+
+/** The Apps route's runner call. It checks again, so a caller that forgets `check` still reaches no phone. */
 export function appsRunnerGate<Path extends string, Options>(capabilities: Capabilities,
   apps: (userId: number, id: string, path: Path, options: Options) => Promise<Response>) {
   return async (userId: number, id: string, path: Path, options: Options): Promise<Response> => {
-    // Each needed capability, with the name of the feature in the refusal.
-    const needs: [capability: string, feature: string][] = [["apkUpload", "Apps"]];
-    if (path.startsWith("/file-fetches")) needs.push(["fileFetch", "File fetch"]);
-    // Older runners silently ignore unsupported install and launch options.
-    const json = (options as { json?: { restart?: boolean; clear_data?: boolean; grantPermissions?: boolean; abi?: string } } | undefined)?.json;
-    if (path === "/app-installs" && (json?.grantPermissions || json?.abi)) needs.push(["apkInstallFlags", "APK not installed. Using -g or --abi"]);
-    if (path === "/apps/open" && (json?.restart || json?.clear_data)) needs.push(["appReset", "restart and clear_data"]);
-    const can = await capabilities.get(userId, id, needs.map(([capability]) => capability));
-    const missing = needs.find(([capability]) => !can.includes(capability));
-    if (missing) return Response.json({ error: runnerUpdateMessage(id, missing[1]), errorCode: "runner_update_required" }, { status: 503 });
-    return apps(userId, id, path, options);
+    const refused = await checkActions(capabilities, userId, id, appsActions(path, (options as Json)?.json));
+    return refused ? Response.json(refused.body, { status: refused.status }) : apps(userId, id, path, options);
+  };
+}
+
+/**
+ * A chunk ticket goes around the server, so it needs the upload action too: reading an install does not.
+ * Old runners have no CORS on the direct port, so only a runner with `directChunk` gets one.
+ */
+export function directChunkGate<Input extends { userId: number; phoneId: string }, Ticket>(capabilities: Capabilities, direct: (input: Input) => Promise<Ticket>) {
+  const needs = [...needsOf(["apk_upload"]), "directChunk"];
+  return async (input: Input): Promise<Ticket | DirectMissing> => {
+    const report = await reportFor(capabilities, input.userId, input.phoneId, needs);
+    return report && needs.every(name => report.capabilities.includes(name)) ? direct(input) : { missing: "old_runner" };
   };
 }

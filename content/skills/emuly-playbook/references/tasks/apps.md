@@ -80,7 +80,7 @@ Rules:
 Error codes in `error_code`: `invalid_url`, `private_url`, `redirect_limit`, `download_failed`
 (the message has the HTTP status), `too_large`, `encoded_download`, `timeout`,
 `checksum_mismatch`, `dest_exists`, `storage_full`, `push_failed`, `operation_active`,
-`rate_limit`. `503 runner_update_required` means an old runner: see below.
+`rate_limit`. `503 runner_update_required` means an old runner, and `422 unsupported_action` a missing feature: see below.
 
 ## Install an APK with the Apps endpoint (alternative)
 
@@ -132,6 +132,7 @@ test. The adb `install` route does not scan the APK.
 
 If an APK endpoint returns `503` with `runner_update_required`, the phone runner is old.
 Send `POST /v1/phones/<id>/apps/update` and repeat it until it returns `{"status":"ready"}`, then retry.
+If it returns `422` with `unsupported_action`, an update does not help. Follow `fix` if the reply has one.
 
 Read the inventory with `GET /v1/phones/<id>/apps`. Open an app with
 `POST /v1/phones/<id>/apps/open` and body `{"packageId":"com.example.app"}`. It finds the launcher

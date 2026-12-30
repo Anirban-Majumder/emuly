@@ -91,3 +91,19 @@ test("a missing body, or a JSON content type with an empty body, means the defau
   assert.equal(response.status, 200);
   assert.equal((await response.json()).quality, "bot");
 });
+
+test("the live feed gives the three feature answers, and no ticket or activity row for a refusal", async () => {
+  for (const [health, status, error] of [
+    [() => Response.json({ ok: true, version: 100_000, capabilities: [] }), 422, "unsupported_action"],
+    [() => Response.json({ ok: true, version: 1, capabilities: [] }), 503, "runner_update_required"],
+    [() => new Response("", { status: 502 }), 502, "connection_unavailable"],
+    [() => { throw new Error("no route"); }, 502, "connection_unavailable"],
+  ] as [() => Response, number, string][]) {
+    let done = 0;
+    const api = createAgentStreamApi({ user: async () => AGENT, phone: async () => READY as never, capabilities: createRunnerCapabilities(async () => health()),
+      direct: async () => { done++; return undefined; }, baseUrl: () => "https://emuly.example", action: () => { done++; } });
+    const reply = await api.ticket(post({ control: false }), "ph_a");
+    const body = await reply.json() as { error: string; message: string };
+    assert.deepEqual([reply.status, body.error, Object.keys(body), done], [status, error, ["error", "message"], 0]);
+  }
+});
