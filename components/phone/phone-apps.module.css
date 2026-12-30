@@ -8,6 +8,10 @@
 .blocked, .blocked * { cursor: not-allowed; }
 .off, .off * { cursor: not-allowed; }
 .off button, .blocked button { pointer-events: none; }
+/* The phone cannot do this. The control looks off but keeps the focus, so its reason can be read. */
+.panel [aria-disabled="true"], .panel [aria-disabled="true"]:hover { cursor: not-allowed; border-color: var(--control-line); background: var(--panel2); color: var(--dim); box-shadow: none; text-shadow: none; }
+.panel [aria-disabled="true"]::after { content: none; }
+.panel .openBtn[aria-disabled="true"], .panel .openBtn[aria-disabled="true"]:hover, .panel .group input[aria-disabled="true"] { background: transparent; }
 
 .sheet { padding: 18px; border: 1px solid var(--line2); border-radius: 14px; background: var(--panel);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 4%, transparent); }
@@ -36,6 +40,7 @@
 .or { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 420px; margin: 12px 0 4px; color: var(--dim2); font-size: 11.5px; }
 .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line2); }
 .url { width: 100%; max-width: 420px; text-align: left; }
+.panel .reason { margin-top: 6px; text-align: center; }
 .panel .fine { margin-top: 6px; color: var(--dim2); font-size: 11.5px; }
 
 /* Joined link field: icon, input and button read as one control. */

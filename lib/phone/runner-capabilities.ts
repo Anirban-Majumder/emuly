@@ -44,7 +44,6 @@ export function createRunnerCapabilities(health: Health, now: () => number = Dat
   }
   return {
     report,
-    async get(userId: number, id: string, needs?: readonly string[]) { return (await report(userId, id, needs)).capabilities; },
     forget(userId: number, id: string) { store.forgets += 1; entries.delete(`${userId}:${id}`); },
   };
 }

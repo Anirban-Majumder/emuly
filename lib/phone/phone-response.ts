@@ -99,7 +99,8 @@ export function runnerUpdateMessage(id: string, what: string): string {
   return `${what} needs a newer phone runner. POST /v1/phones/${id}/apps/update and repeat it until it returns {"status":"ready"}, then retry. If it fails, stop and start the phone.`;
 }
 
-export type AppsActionUnavailableReason = "unsupported" | "runner_update_required" | "unavailable" | "forbidden";
+/** Why a feature check refused (phone-actions.ts). Permission errors never get here: login and owner come first. */
+export type AppsActionUnavailableReason = "unsupported" | "outdated" | "unknown";
 
 export type AppsActionErrorInput = {
   phoneId: string;
@@ -109,6 +110,19 @@ export type AppsActionErrorInput = {
   alternative?: string;
 };
 
+/** In the app list reply: the Apps panel controls that this phone cannot serve, with the error a click would get. */
+export type UnavailableControls = { [Control in "open" | "url_install" | "apk_upload"]?: { error: string; message: string } };
+
+/** A bad entry is dropped: the server decides again on the click. */
+export function parseUnavailable(value: unknown): UnavailableControls {
+  const found = (value as { unavailable?: Record<string, unknown> } | null)?.unavailable;
+  const out: UnavailableControls = {};
+  for (const control of ["open", "url_install", "apk_upload"] as const) {
+    try { if (found?.[control] !== undefined) out[control] = parsePhoneError(found[control]); } catch { /* The server decides. */ }
+  }
+  return out;
+}
+
 export type FormattedPhoneError = {
   status: number;
   body: { error: string; message: string };
@@ -116,17 +130,14 @@ export type FormattedPhoneError = {
 
 /**
  * Formats an Apps unavailability error from a feature check without running permission or capability lookups.
- * Keeps unsupported actions, outdated runners, temporary outages, and permission denials distinct.
+ * Keeps unsupported actions, outdated runners and failed checks distinct: each needs a different next step.
  */
 export function formatAppsActionError({ phoneId, action, reason, alternative }: AppsActionErrorInput): FormattedPhoneError {
-  if (reason === "runner_update_required") {
+  if (reason === "outdated") {
     return { status: 503, body: { error: "runner_update_required", message: runnerUpdateMessage(phoneId, action) } };
   }
-  if (reason === "unavailable") {
-    return { status: 503, body: { error: "unavailable", message: `${action} is temporarily unavailable on this phone. Try again shortly.` } };
-  }
-  if (reason === "forbidden") {
-    return { status: 403, body: { error: "forbidden", message: `${action} is not allowed for this caller.` } };
+  if (reason === "unknown") {
+    return { status: 502, body: { error: "connection_unavailable", message: "Emuly could not check what this phone supports, so nothing was done. Try again in a few seconds." } };
   }
   const suggestion = alternative?.trim();
   return {
@@ -136,11 +147,6 @@ export function formatAppsActionError({ phoneId, action, reason, alternative }: 
       message: suggestion ? `${action} is not supported on this phone. ${suggestion}` : `${action} is not supported on this phone.`,
     },
   };
-}
-
-export function formatAppsActionResponse(input: AppsActionErrorInput): Response {
-  const { status, body } = formatAppsActionError(input);
-  return Response.json(body, { status });
 }
 
 export function parseRunnerUpdate(value: unknown): { status: "ready" | "working" } {
