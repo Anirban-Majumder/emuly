@@ -11,6 +11,18 @@ export function idempotencyKey(header) {
   return typeof header === "string" && /^[\w.:-]{1,100}$/.test(header) ? header : undefined;
 }
 
+/**
+ * The valid fields of a POST /boot body. A bad field is ignored, so an older or newer server still boots the phone.
+ * @param {{ diagnosticOperation?: unknown, attempt?: unknown, repairHome?: unknown }} body
+ */
+export function bootOptions({ diagnosticOperation, attempt, repairHome }) {
+  return {
+    attempt: typeof attempt === "string" && attempt.length <= 40 ? attempt : undefined,
+    operation: typeof diagnosticOperation === "string" && /^[a-f0-9]{32}$/.test(diagnosticOperation) ? diagnosticOperation : undefined,
+    repairHome: repairHome === true,
+  };
+}
+
 /** POST /text: the text goes to `input text` only as one shell-escaped argument. @param {{ adb: (args: string[]) => Promise<unknown> }} deps */
 export function createTextRoute({ adb }) {
   return async ({ text }) => {
