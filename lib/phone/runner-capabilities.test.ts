@@ -201,6 +201,7 @@ test("130-A4: a failed question uses what is kept when it ends, not what was kep
     ["forgotten", ({ cache }) => cache.forget(7, "p1"), "failed", []],
     ["replaced by a better report", runner => { runner.answer = report(["appsInventory", "apkUpload"]); return listOf(runner.cache, 7, "p1", ["apkUpload"]); }, "ok", ["appsInventory", "apkUpload"]],
     ["replaced by a report without the needed name", runner => { runner.answer = report(["links"], 60); return listOf(runner.cache, 7, "p1", ["links"]); }, "failed", []],
+    ["expired", runner => { runner.clock = CAPABILITIES_TTL_MS; }, "failed", []],
     ["not changed", () => {}, "ok", ["appsInventory"]],
   ];
   for (const [name, meanwhile, status, capabilities] of cases) {
