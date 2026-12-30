@@ -42,15 +42,26 @@ function harness(client: ReturnType<typeof createClient>, { start = 16, busy = q
   let now = NOW;
   const versions = new Map<string, number>();
   const installs: string[] = [];
+  const installed: UpdatePhone[] = [];
   const updater = createRunnerUpdater({
     database: client, version: 17, scripts: () => "hash", clock: () => now, pause: async ms => { now += ms; }, log: () => {},
     health: async (phone: UpdatePhone) => ({ ok: true, version: versions.get(phone.id) ?? start, scripts: "hash", busy }),
     androidIdleMs: async () => android,
-    install: async phone => { installs.push(phone.id); if (answers) versions.set(phone.id, 17); return { state: installState }; },
+    install: async phone => { installed.push(phone); installs.push(phone.id); if (answers) versions.set(phone.id, 17); return { state: installState }; },
     withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work),
   });
-  return { updater, installs, advance: (ms: number) => { now += ms; }, versions };
+  return { updater, installs, installed, advance: (ms: number) => { now += ms; }, versions };
 }
+
+for (const legacy of [false, true]) test(`runner updates use ${legacy ? "legacy" : "saved"} screen and image`, async () => {
+  const client = await database([["p1", "running", "ready"]]);
+  try {
+    if (!legacy) await client.execute("UPDATE phones SET device_preset='pixel_9', play_store=1");
+    const { updater, installed } = harness(client);
+    await updater.pass();
+    assert.deepEqual(installed.map(p => [p.devicePreset, p.playStore]), [[legacy ? "generic" : "pixel_9", !legacy]]);
+  } finally { client.close(); }
+});
 
 test("a quiet running phone with an old runner is updated in place and confirmed by /health", async () => {
   const client = await database([["p1", "running", "ready"]]);
