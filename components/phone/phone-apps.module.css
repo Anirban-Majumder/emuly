@@ -12,6 +12,7 @@
 .panel [aria-disabled="true"], .panel [aria-disabled="true"]:hover { cursor: not-allowed; border-color: var(--control-line); background: var(--panel2); color: var(--dim); box-shadow: none; text-shadow: none; }
 .panel [aria-disabled="true"]::after { content: none; }
 .panel .openBtn[aria-disabled="true"], .panel .openBtn[aria-disabled="true"]:hover, .panel .group input[aria-disabled="true"] { background: transparent; }
+.panel .openBtn[aria-disabled="true"], .panel .groupBtn[aria-disabled="true"] { color: var(--dim2); cursor: not-allowed; }
 
 .sheet { padding: 18px; border: 1px solid var(--line2); border-radius: 14px; background: var(--panel);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 4%, transparent); }
