@@ -45,15 +45,17 @@ export type Refusal = { action: PhoneAction; reason: AppsActionUnavailableReason
 
 /**
  * The first action that this runner cannot do, and why. Undefined: go on. `report` is null when /health gave no answer.
- * - outdated: the runner is older than this server, or gives no version with its list. An update can add the feature.
+ * - outdated: the runner answers, and is older than this server or gives no version. An update can add the feature.
+ *   The first runners sent no list, and the very first no version either.
  * - unsupported: a current runner does not have it, so an update adds nothing.
- * - unknown: no usable report. That is no permission, and it is no proof that the feature is missing.
+ * - unknown: no usable report, whatever version it names. That is no permission, and it is no proof that the feature is missing.
  */
 export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAction[], serverVersion: number = RUNNER_VERSION): Refusal | undefined {
-  const old = report !== null && report.version !== null && report.version < serverVersion;
-  if (report?.status !== "ok") return { action: actions[0]!, reason: old ? "outdated" : "unknown" };
+  if (!report || report.status === "failed") return { action: actions[0]!, reason: "unknown" };
+  const old = report.version === null || report.version < serverVersion;
+  if (report.status === "incomplete") return { action: actions[0]!, reason: old ? "outdated" : "unknown" };
   const action = actions.find(name => PHONE_ACTIONS[name].needs.some(need => !report.capabilities.includes(need)));
-  return action && { action, reason: old || report.version === null ? "outdated" : "unsupported" };
+  return action && { action, reason: old ? "outdated" : "unsupported" };
 }
 
 /** `agent`: the caller has an agent key, so it can call the API itself. The dashboard has only its own controls. */

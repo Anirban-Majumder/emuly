@@ -95,7 +95,8 @@ for (const [action, call, need] of ROWS) {
 
 test("131-A5: a failed, broken or missing /health means try again, for each action, and does nothing", async () => {
   for (const answer of [() => Response.json({}, { status: 502 }), () => new Response("<html>"), () => { throw new Error("no route"); },
-    () => Response.json({ ok: true, version: RUNNER_VERSION })]) {
+    () => Response.json({ ok: true, version: RUNNER_VERSION }), () => Response.json({ ok: false, version: OLD, capabilities: EVERY }),
+    () => Response.json({ ok: true, version: OLD, capabilities: "apkUpload" })]) {
     for (const [, call] of ROWS) {
       const { call: send, count, state } = setup(answer);
       const refused = await send(call);
@@ -104,8 +105,11 @@ test("131-A5: a failed, broken or missing /health means try again, for each acti
       assert.equal(state.slot, "earlier-install");
     }
   }
-  const first = await setup(() => Response.json({ ok: true, version: 3 })).call(["GET", "apps"]);
-  assert.equal(first.body.error, "runner_update_required", "the first runners sent a version and no list");
+  for (const first of [{ ok: true, version: 3 }, { ok: true }]) {
+    const { call, count } = setup(() => Response.json(first));
+    assert.equal((await call(["GET", "apps"])).body.error, "runner_update_required", "the first runners sent no list, and the very first no version");
+    assert.deepEqual(count, { ...NOTHING, health: 1 });
+  }
 });
 
 test("131-A4: login and owner come before the feature check", async () => {
