@@ -149,7 +149,7 @@ test("old readers get the same answers from the new reply", async () => {
   for (const use of [{ viewers: 1 }, { links: 1 }, { work: 1 }, { idle_ms: 0 }]) {
     assert.equal(runnerIdle(reply({ busy: { viewers: 0, links: 0, work: 0, idle_ms: 60_000, ...use } })), false, JSON.stringify(use));
   }
-  assert.deepEqual(await createRunnerCapabilities(async () => Response.json(now)).get(1, "p"), [...CAPABILITIES]);
+  assert.deepEqual((await createRunnerCapabilities(async () => Response.json(now)).report(1, "p")).capabilities, [...CAPABILITIES]);
   // A reply from before this format: no device, no configuration, and before runner 17 no busy.
   const legacy = { ok: true, version: 16, scripts: SCRIPTS };
   assert.equal(runnerCurrent(legacy, 124, SCRIPTS), false);
