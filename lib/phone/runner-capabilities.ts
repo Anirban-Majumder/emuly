@@ -3,10 +3,10 @@ export const CAPABILITIES_TTL_MS = 5 * 60 * 1000;
 export const CAPABILITIES_LIMIT = 1000;
 
 /**
- * What /health said. "failed": no usable answer, so no capability. `version` is set when the runner sent
- * one, also in a failed report: the first runners answered with a version but had no capabilities list.
+ * What /health said. "failed": no usable answer. "incomplete": the runner is up but sent no list, as the first
+ * runners did (the very first one sent no version either). Both give no capability and are not kept.
  */
-export type RunnerReport = { status: "ok" | "failed"; version: number | null; capabilities: readonly string[] };
+export type RunnerReport = { status: "ok" | "incomplete" | "failed"; version: number | null; capabilities: readonly string[] };
 type Health = (userId: number, id: string) => Promise<Response>;
 
 /** `forgets` counts the calls to forget, so an answer that was on its way during one is not kept. */
@@ -55,6 +55,7 @@ async function readReport(response: Response): Promise<RunnerReport> {
   const body = await response.json().catch(() => null) as { ok?: unknown; version?: unknown; capabilities?: unknown } | null;
   const version = Number.isSafeInteger(body?.version) ? body!.version as number : null;
   const list = body?.capabilities;
+  if (body?.ok === true && list === undefined) return { status: "incomplete", version, capabilities: [] };
   if (body?.ok !== true || !Array.isArray(list) || !list.every(item => typeof item === "string")) return { status: "failed", version, capabilities: [] };
   return { status: "ok", version, capabilities: list };
 }
