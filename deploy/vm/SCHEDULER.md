@@ -29,6 +29,9 @@ new runner without a phone stop. The runner loop updates a phone only when all a
 - Runner `/health` `busy`: no viewers (a recording counts), no links, no work in
   progress, and no request in the last 30 s. A runner older than 17 has no `busy`.
 - The user lease `phones:<user>` is free, so a start or stop never overlaps.
+- This copy of Emuly knows the phone's saved settings, and `/health` `play_store` matches the saved choice.
+  Else the phone is skipped, with one log line: `skipped (unknown saved settings)` or
+  `skipped (another Android image than the saved one)`. The rules are in `lib/phone/runner-compatibility.ts`.
 
 The update runs the normal setup script. It stops only the runner, writes the new files,
 and starts the runner again; `boot.sh` joins the running emulator. Then it waits up to

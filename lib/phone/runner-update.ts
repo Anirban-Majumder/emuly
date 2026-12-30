@@ -1,4 +1,4 @@
-import type { Client } from "@libsql/client";
+import type { Client, Row } from "@libsql/client";
 import { eachLimited } from "./scheduler.ts";
 import { CoordinationBusyError } from "../data/coordination.ts";
 import { storageState } from "./storage-state.ts";
@@ -58,18 +58,16 @@ function runnerInUse({ busy }: RunnerHealth) {
 
 /** `choices` null: a newer deploy saved a choice that this server does not know. */
 export type UpdatePhone = { userId: number; id: string; codespaceName: string; lastActivityAt: string | null; choices: PhoneChoices | null };
-/** A phone that this server may install on. */
-export type KnownPhone = UpdatePhone & { choices: PhoneChoices };
 
 export type RunnerUpdateDeps = {
   database: Client;
   version: number;
-  /** The hash of the files that this server installs on the phone (phone-setup-files.ts). */
-  scripts: (phone: KnownPhone) => string;
+  /** The hash of the files that this server installs for these choices (phone-setup-files.ts). */
+  scripts: (choices: PhoneChoices) => string;
   health: (phone: UpdatePhone) => Promise<RunnerHealth | null>;
   androidIdleMs: (phone: UpdatePhone) => Promise<number | null>;
   /** Writes the new files and restarts only the runner (setupPhone). Android keeps running. */
-  install: (phone: KnownPhone) => Promise<{ state: string }>;
+  install: (phone: UpdatePhone) => Promise<{ state: string }>;
   /** Expected runner key fingerprint for a codespace (direct-ticket.ts). Undefined: no key check. */
   keyFingerprint?: (codespaceName: string) => string | null | undefined;
   /** Runs work under the user's phone lease, so a start or a stop waits. Throws when the lease is busy. */
@@ -101,13 +99,16 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
     const rows = (await database.execute(`SELECT p.user_id, p.id, p.codespace_name, p.last_activity_at, p.device_preset, p.play_store FROM phones p
       JOIN users u ON u.id = p.user_id WHERE u.blocked = 0 AND p.state = 'running' AND p.android_state = 'ready'
       AND p.codespace_name NOT LIKE 'pending:%'`)).rows;
-    return rows.map(row => ({ userId: Number(row.user_id), id: String(row.id), codespaceName: String(row.codespace_name),
-      lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at), choices: savedChoices({ device_preset: row.device_preset, play_store: row.play_store }) }));
+    return rows.map(row => ({ userId: Number(row.user_id), id: String(row.id), codespaceName: String(row.codespace_name), ...savedFields(row) }));
   }
 
-  function quiet({ lastActivityAt }: Pick<UpdatePhone, "lastActivityAt">, now: number) {
-    if (!lastActivityAt) return true;
-    const at = Date.parse(lastActivityAt);
+  /** The fields that can change while the updater checks a phone. */
+  const savedFields = (row: Row) => ({ lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at),
+    choices: savedChoices({ device_preset: row.device_preset, play_store: row.play_store }) });
+
+  function quiet(phone: UpdatePhone, now: number) {
+    if (!phone.lastActivityAt) return true;
+    const at = Date.parse(phone.lastActivityAt);
     return !Number.isFinite(at) || now - at >= RUNNER_UPDATE.quietMs;
   }
 
@@ -123,7 +124,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
   async function reread(phone: UpdatePhone) {
     const row = (await database.execute({ sql: `SELECT last_activity_at, device_preset, play_store FROM phones WHERE id = ? AND user_id = ?
       AND state = 'running' AND android_state = 'ready' AND codespace_name = ?`, args: [phone.id, phone.userId, phone.codespaceName] })).rows[0];
-    return row && { ...phone, lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at), choices: savedChoices({ device_preset: row.device_preset, play_store: row.play_store }) };
+    return row && { ...phone, ...savedFields(row) };
   }
 
   /**
@@ -131,8 +132,9 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
    * saved choices are unknown, or are not the Android image it has, gets nothing: this server may have the wrong files for it.
    */
   function decide(phone: UpdatePhone, health: RunnerHealth): "current" | "newer" | "install" | "skipped" | "busy" {
-    const reason = !phone.choices ? "unknown saved settings" : imageConflict(health, phone.choices) ? "another Android image than the saved one" : undefined;
-    if (reason) {
+    const { choices } = phone;
+    if (!choices || imageConflict(health, choices)) {
+      const reason = choices ? "another Android image than the saved one" : "unknown saved settings";
       if (skipSeen.get(phone.id) !== reason) {
         if (skipSeen.size >= 5000) skipSeen.clear();
         skipSeen.set(phone.id, reason);
@@ -141,7 +143,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
       return "skipped";
     }
     skipSeen.delete(phone.id);
-    const fit = runnerFit(health, version, scripts(phone as KnownPhone));
+    const fit = runnerFit(health, version, scripts(choices));
     if (fit === "none") return "busy";
     if (fit === "newer" || (fit === "current" && keyMatches(health, keyFingerprint(phone.codespaceName)))) return fit;
     return "install";
@@ -221,7 +223,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
         const again = decide(saved, latest);
         if (again !== "install") return again;
         log(`[runner-update] ${phone.id}: runner ${latest.version ?? "?"} -> ${version}`);
-        const setup = await install(saved as KnownPhone);
+        const setup = await install(saved);
         if (setup.state === "failed") return fail(phone, "setup failed");
         const until = clock() + RUNNER_UPDATE.confirmMs;
         for (;;) {
@@ -233,6 +235,8 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
             log(`[runner-update] ${phone.id}: runner ${answer?.version} answers; Android kept running`);
             return result === "newer" ? "newer" : "updated";
           }
+          // Waiting cannot change the phone's Android image, and a stop waits for this lease.
+          if (result === "skipped") return result;
           if (clock() >= until) return fail(phone, "new runner did not answer");
           await pause(RUNNER_UPDATE.confirmPauseMs);
         }

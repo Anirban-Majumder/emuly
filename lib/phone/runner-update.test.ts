@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createClient } from "../data/async-database.ts";
 import { migrateForTest } from "../data/test-database.ts";
 import { withLease } from "../data/coordination.ts";
+import type { PhoneChoices } from "./runner-compatibility.ts";
 import { createScriptsCache } from "./phone-setup-files.ts";
 import { createRunnerUpdater, runnerIdle, RUNNER_UPDATE, type RunnerHealth, type UpdatePhone } from "./runner-update.ts";
 
@@ -65,10 +66,10 @@ test("a script change updates only the phones whose file list has that script", 
   await client.execute("UPDATE phones SET play_store = 1 WHERE id = 'play'");
   const scripts = createScriptsCache(files => files.includes("play-only.sh") ? "play-changed" : "before");
   const updated = new Set<string>();
-  const expected = (phone: UpdatePhone) => scripts(phone.choices?.playStore ? ["shared.sh", "play-only.sh"] : ["shared.sh"]);
+  const expected = (choices: PhoneChoices | null) => scripts(choices?.playStore ? ["shared.sh", "play-only.sh"] : ["shared.sh"]);
   const updater = createRunnerUpdater({
     database: client, version: 17, scripts: expected, clock: () => NOW, pause: async () => {}, log: () => {},
-    health: async phone => ({ ok: true, version: 17, scripts: updated.has(phone.id) ? expected(phone) : "before", busy: quietBusy }),
+    health: async phone => ({ ok: true, version: 17, scripts: updated.has(phone.id) ? expected(phone.choices) : "before", busy: quietBusy }),
     androidIdleMs: async () => null, install: async phone => { updated.add(phone.id); return { state: "ready" }; },
     withUserLease: (userId, work) => withLease(client, `phones:${userId}`, work),
   });
@@ -245,7 +246,7 @@ async function onePass(phones: { id: string; row?: string; health?: RunnerHealth
     if (row) await client.execute({ sql: `UPDATE phones SET ${row} WHERE id = ?`, args: [id] });
   }
   const updater = createRunnerUpdater({
-    database: client, version, scripts: phone => phone.choices.playStore ? "play" : "standard", clock: () => now,
+    database: client, version, scripts: choices => choices.playStore ? "play" : "standard", clock: () => now,
     pause: async ms => { now += ms; }, log: line => { logs.push(line); },
     health: async phone => {
       const { health, after } = phones.find(({ id }) => id === phone.id)!;
@@ -301,7 +302,7 @@ test("a stop, a use or an unknown choice that comes during the check wins over t
 
 test("the confirmation uses the same rules: another image or stale scripts is not updated, a newer runner stays", async () => {
   const confirm = async (after: RunnerHealth) => { const { results, client } = await onePass([{ id: "p1", after }]); client.close(); return results.p1; };
-  assert.equal(await confirm({ ok: true, version: 17, scripts: "standard", play_store: true }), "failed");
+  assert.equal(await confirm({ ok: true, version: 17, scripts: "standard", play_store: true }), "skipped");
   assert.equal(await confirm({ ok: true, version: 17, scripts: "old" }), "failed");
   assert.equal(await confirm({ ok: true, version: 18 }), "newer");
   assert.equal(await confirm({ ok: true, version: 17, scripts: "standard", play_store: false }), "updated");
