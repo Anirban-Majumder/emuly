@@ -11,6 +11,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { IdleTimeoutField } from "@/components/settings/idle-timeout-field";
 import { HostSpecs } from "@/components/phone/host-specs";
 import { usePhoneAction } from "@/components/phone/use-phone-action";
+import { ANDROID_VERSION, DEFAULT_PLAY_STORE, PHONE_HOST } from "@/lib/shared/phone-config";
 import { DEFAULT_DEVICE_PRESET, DEVICE_PRESETS, devicePreset } from "@/lib/shared/device-presets";
 import type { Usage } from "@/lib/data/usage";
 import s from "@/components/console.module.css";
@@ -51,8 +52,10 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
   const [options, setOptions] = useState<Awaited<ReturnType<typeof phoneCreationOptions>> | null>(null);
   const left = Math.max(0, usage.allowance_core_hours - usage.used_core_hours);
   // Every phone uses the 4-core machine (PHONE_MACHINE in lib/github/github.ts).
-  const nextRate = usage.running.reduce((sum, phone) => sum + phone.cores, 4);
+  const nextRate = usage.running.reduce<number>((sum, phone) => sum + phone.cores, PHONE_HOST.cores);
   async function show() {
+    setPresetId(DEFAULT_DEVICE_PRESET);
+    setDismissed(result);
     setOpen(true);
     setOptions(null);
     setOptions(await phoneCreationOptions());
@@ -78,7 +81,7 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
       : <form action={action} className={s.createForm}>
         <input type="hidden" name="operation" value="create" />
         {/* Every phone uses the 4-core machine (PHONE_MACHINE in lib/github/github.ts). */}
-        <HostSpecs bare label="" rows={[["CPU", "4 cores"], ["RAM", "16 GB"], ["Disk", "32 GB"]]} />
+        <HostSpecs bare label="" rows={[["CPU", `${PHONE_HOST.cores} cores`], ["RAM", `${PHONE_HOST.memoryGB} GB`], ["Disk", `${PHONE_HOST.diskGB} GB`]]} />
         {running && <p className={s.createHint}>Running phones share your hours, so each extra phone uses them faster.</p>}
         {stopped > 0 && <p className={s.createHint}>
           {stopped === 1 ? "1 stopped phone uses" : `${stopped} stopped phones use`} storage.{" "}
@@ -86,7 +89,8 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
         </p>}
         <fieldset className={s.idleField}>
           <legend>Phone type</legend>
-          <div className={s.idleChoices} role="radiogroup">
+          <p className={s.createHint} id="phone-compatibility">All phone types run Android {ANDROID_VERSION} with or without Google Play.</p>
+          <div className={s.idleChoices} role="radiogroup" aria-label="Phone type" aria-describedby="phone-compatibility">
             {DEVICE_PRESETS.map(preset => <label key={preset.id} className={s.idleChip}>
               <input type="radio" name="devicePreset" value={preset.id} checked={presetId === preset.id} onChange={() => setPresetId(preset.id)} />
               <span>{preset.short}</span>
@@ -99,8 +103,8 @@ export function NewPhone({ usage, stopped = 0 }: { usage: Usage; stopped?: numbe
         <label className={s.settingToggle} htmlFor="new-phone-play-store">
           <span><b>Google Play <InfoTip label="About Google Play phones">
             Sign in with Google to get apps. Some developer tools do not work on this phone.
-          </InfoTip><span className={s.tag}>Experimental</span></b><small>Install apps from the Play Store.</small></span>
-          <input id="new-phone-play-store" type="checkbox" role="switch" className={s.switch} name="playStore" value="1" />
+          </InfoTip><span className={s.tag}>Experimental</span></b><small id="play-description">Install apps from the Play Store.</small></span>
+          <input id="new-phone-play-store" type="checkbox" role="switch" aria-label="Google Play" aria-describedby="play-description" className={s.switch} name="playStore" value="1" defaultChecked={DEFAULT_PLAY_STORE} />
         </label>
         <IdleTimeoutField name="idleTimeoutMin" defaultValue={options.settings.default_idle_min ?? 30} />
         <div className={s.createFoot}>
