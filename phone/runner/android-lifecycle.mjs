@@ -2,6 +2,7 @@
 // It has no side effects at import. runner.mjs gives it the scripts and the steps of the other parts.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { bootFailure, createDeviceState } from "./device-state.mjs";
 
 const STOP_ANSWER_MS = 80_000;
 /** A late stop within this time still joins the last one. */
@@ -36,6 +37,8 @@ export function createAndroidLifecycle({ root, script, booted, beforeBoot, after
   // What boot.sh's empty home screen check did on the last boot: "restarted" or "still_missing", else
   // undefined. boot.sh explains the race. Emuly writes it into the phone's events for users and agents.
   let bootNote;
+  // Changed only inside the lock: a boot that waits behind a stop must not hide that the stop still runs.
+  const device = createDeviceState();
 
   /** @template T @param {() => Promise<T>} work @returns {Promise<T>} */
   function exclusive(work) {
@@ -57,14 +60,22 @@ export function createAndroidLifecycle({ root, script, booted, beforeBoot, after
     if (attempt !== undefined) bootAttempt = attempt;
     return boot ??= exclusive(async () => {
       const start = Date.now();
+      device.set("booting");
       bootNote = undefined;
-      beforeBoot();
-      await script("boot.sh", { env: { ...process.env, EMULY_DIAGNOSTICS: operation ? "1" : "0",
-        // Emuly sends true only when a person started the phone from the dashboard (boot.sh, empty home screen check).
-        EMULY_REPAIR_HOME: repairHome ? "1" : "0", PH_OPERATION_ID: operation ?? "disabled" } });
-      bootNote = await readBootNote();
-      await afterBoot();
-      return { booted: await booted(), seconds: Math.round((Date.now() - start) / 1000), ...(bootNote ? { note: bootNote } : {}) };
+      /** @type {import("./device-state.mjs").DeviceFailure} */
+      let failure = "boot_failed";
+      try {
+        beforeBoot();
+        await script("boot.sh", { env: { ...process.env, EMULY_DIAGNOSTICS: operation ? "1" : "0",
+          // Emuly sends true only when a person started the phone from the dashboard (boot.sh, empty home screen check).
+          EMULY_REPAIR_HOME: repairHome ? "1" : "0", PH_OPERATION_ID: operation ?? "disabled" } })
+          .catch(error => { failure = bootFailure(error); throw error; });
+        bootNote = await readBootNote();
+        await afterBoot();
+        const up = await booted();
+        if (up) device.set("ready"); else device.fail("android_not_ready");
+        return { booted: up, seconds: Math.round((Date.now() - start) / 1000), ...(bootNote ? { note: bootNote } : {}) };
+      } catch (error) { device.fail(failure); throw error; }
     }).then(result => { onBoot(result.booted, bootAttempt, bootNote); return result; }, error => { onBoot(false, bootAttempt, bootNote); throw error; })
       .finally(() => { boot = undefined; });
   }
@@ -76,8 +87,12 @@ export function createAndroidLifecycle({ root, script, booted, beforeBoot, after
     if (!stopping) { stopSettled = false; bootDuringStop = false; }
     stopping ??= (async () => { await prepareStop(); return exclusive(async () => {
       const start = Date.now();
-      beforeStop();
-      await script("stop.sh");
+      device.set("stopping");
+      try {
+        beforeStop();
+        await script("stop.sh");
+      } catch (error) { device.fail("stop_failed"); throw error; }
+      device.set("stopped");
       return { stopped: true, seconds: Math.round((Date.now() - start) / 1000) };
     }); })().finally(() => {
       // A boot queued behind this stop: the next stop must stop Android again, not join this result.
@@ -104,6 +119,8 @@ export function createAndroidLifecycle({ root, script, booted, beforeBoot, after
     },
     booting: () => Boolean(boot),
     bootNote: () => bootNote,
+    /** The device state and one answer of Android, for GET /health. */
+    readDevice: () => device.read(booted),
     /** Work for the busy count of GET /health. */
     work: () => queued + (boot || stopping ? 1 : 0),
   };

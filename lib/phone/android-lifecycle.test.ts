@@ -7,12 +7,13 @@ import { createAndroidLifecycle } from "../../phone/runner/android-lifecycle.mjs
 import { bootOptions } from "../../phone/runner/routes.mjs";
 
 type Env = Record<string, string | undefined>;
-type Script = { name: string; env?: Env; end: () => void; fail: () => void };
+type Script = { name: string; env?: Env; end: () => void; fail: (stdout?: string) => void };
 
 /** Lets every queued promise step and file read finish. The mock timers do not touch setImmediate. */
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-function setup(t: TestContext) {
+function setup(t: TestContext, { afterBoot = async () => {} } = {}) {
+  t.mock.timers.reset();
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const root = mkdtempSync(join(tmpdir(), "emuly-lifecycle-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -21,6 +22,7 @@ function setup(t: TestContext) {
   const running: Script[] = [];
   const events: unknown[][] = [];
   let up = false;
+  const android = (now: boolean) => { up = now; };
   const step = (name: string) => () => { steps.push(name); };
   const lifecycle = createAndroidLifecycle({
     root, booted: async () => up,
@@ -28,10 +30,10 @@ function setup(t: TestContext) {
       steps.push(name);
       const { promise, resolve, reject } = Promise.withResolvers<void>();
       running.push({ name, env: options?.env, end: () => { steps.push(`${name} ended`); up = name === "boot.sh"; resolve(); },
-        fail: () => { steps.push(`${name} failed`); reject(new Error("exit 1")); } });
+        fail: stdout => { steps.push(`${name} failed`); reject(Object.assign(new Error("exit 1"), { stdout })); } });
       return promise;
     },
-    beforeBoot: step("beforeBoot"), afterBoot: async () => step("afterBoot")(),
+    beforeBoot: step("beforeBoot"), afterBoot: async () => { step("afterBoot")(); await afterBoot(); },
     prepareStop: async () => step("prepareStop")(), beforeStop: step("beforeStop"),
     onBoot: (...event) => { events.push(event); },
   });
@@ -43,7 +45,7 @@ function setup(t: TestContext) {
     return script!;
   };
   const scripts = () => steps.filter(name => name.endsWith(".sh"));
-  return { lifecycle, next, scripts, steps, events, root, running };
+  return { lifecycle, next, android, scripts, steps, events, root, running };
 }
 
 test("two boots at once run boot.sh once and report the newer attempt", async t => {
@@ -229,4 +231,71 @@ test("other exclusive work, such as an app install, never overlaps a boot, and a
   await assert.rejects(held, /install failed/);
   (await f.next("boot.sh")).end();
   assert.equal((await boot).booted, true);
+});
+
+test("the device state follows each boot and stop, and a new boot or a stop clears a failure", async t => {
+  const f = setup(t);
+  const device = async () => (await f.lifecycle.readDevice()).device;
+  assert.deepEqual(await device(), {}, "a new runner does not know");
+  const failed = f.lifecycle.boot();
+  const first = await f.next("boot.sh");
+  assert.deepEqual(await device(), { state: "booting" });
+  first.fail("EMULATOR DIED. Last log:\nTIMEOUT: private text\n");
+  await assert.rejects(failed);
+  assert.deepEqual(await device(), { state: "failed", reason: "emulator_exited" });
+  const boot = f.lifecycle.boot();
+  const second = await f.next("boot.sh");
+  assert.deepEqual(await device(), { state: "booting" });
+  second.end();
+  await boot;
+  assert.deepEqual(await device(), { state: "ready" });
+  f.android(false);
+  assert.deepEqual(await device(), { state: "failed", reason: "android_not_answering" });
+  const stop = f.lifecycle.stop();
+  const stopping = await f.next("stop.sh");
+  assert.deepEqual(await device(), { state: "stopping" });
+  stopping.end();
+  await stop;
+  assert.deepEqual(await device(), { state: "stopped" });
+});
+
+test("a boot that waits behind a stop shows the stop first, and a stop behind a boot shows the boot", async t => {
+  const f = setup(t);
+  const device = async () => (await f.lifecycle.readDevice()).device;
+  const stop = f.lifecycle.stop();
+  const stopping = await f.next("stop.sh");
+  const boot = f.lifecycle.boot();
+  await settle();
+  assert.deepEqual(await device(), { state: "stopping" });
+  stopping.end();
+  const booting = await f.next("boot.sh");
+  const again = f.lifecycle.stop();
+  await settle();
+  assert.deepEqual(await device(), { state: "booting" });
+  booting.fail();
+  await assert.rejects(boot);
+  const last = await f.next("stop.sh");
+  assert.deepEqual(await device(), { state: "stopping" }, "the end of the boot does not hide the stop");
+  last.end();
+  await Promise.all([stop, again]);
+});
+
+test("a boot.sh that ends well with no Android, a failed step after it and a failed stop each have a reason", async t => {
+  const f = setup(t, { afterBoot: async () => { throw Object.assign(new Error("adb"), { killed: true }); } });
+  const device = async () => (await f.lifecycle.readDevice()).device;
+  const boot = f.lifecycle.boot();
+  (await f.next("boot.sh")).end();
+  await assert.rejects(boot);
+  f.android(false);
+  assert.deepEqual(await device(), { state: "failed", reason: "boot_failed" }, "an adb limit is not a boot limit");
+  const stop = f.lifecycle.stop();
+  (await f.next("stop.sh")).fail();
+  await assert.rejects(stop);
+  assert.deepEqual(await device(), { state: "failed", reason: "stop_failed" });
+
+  const g = setup(t, { afterBoot: async () => { g.android(false); } });
+  const quiet = g.lifecycle.boot();
+  (await g.next("boot.sh")).end();
+  assert.equal((await quiet).booted, false);
+  assert.deepEqual((await g.lifecycle.readDevice()).device, { state: "failed", reason: "android_not_ready" });
 });

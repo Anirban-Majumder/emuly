@@ -32,6 +32,7 @@ import { createDirectServer } from "./direct-server.mjs";
 import { createRunnerKey } from "./runner-key.mjs";
 import { createSystemWrite } from "./system-write.mjs";
 import { createHostInfo } from "./host-info.mjs";
+import { healthReply, installedImage } from "./health.mjs";
 import { RELAY_MAX_PAYLOAD } from "./links-protocol.mjs";
 import { PORTS, RUNNER_VERSION } from "./contracts.mjs";
 import { createServer } from "node:http";
@@ -411,12 +412,13 @@ void links.sweep().catch(() => {});
 // A Google Play phone (docs/play-store-plan.md) runs a production image: no su and no adb root.
 // setup.sh writes the image into the AVD config.ini, so this needs no adb and works before boot.
 // Only a successful read is cached: a missing config.ini (AVD not made yet) must not fix the answer at false.
-let playStoreCache;
-async function playStoreImage() {
-  playStoreCache ??= readFile(`${process.env.HOME}/.android/avd/t.avd/config.ini`, "utf8")
-    .then(text => /^image\.sysdir\.1\s*=.*google_apis_playstore/m.test(text));
-  return playStoreCache.catch(() => { playStoreCache = undefined; return false; });
+/** @type {import("./health.mjs").InstalledImage} */
+let image = {};
+async function phoneImage() {
+  if (image.playStore === undefined) image = await readFile(`${process.env.HOME}/.android/avd/t.avd/config.ini`, "utf8").then(installedImage, () => ({}));
+  return image;
 }
+const playStoreImage = async () => (await phoneImage()).playStore === true;
 async function requireRoot(feature) {
   if (await playStoreImage()) throw new HttpError(409, `${feature} needs root. This is a Google Play phone, which has no root. Use a phone without Google Play.`);
 }
@@ -455,7 +457,8 @@ const talkback = createTalkback({ adb, adbPath: ADB, espeakApk: join(ROOT, "runn
   keepReading: () => recorder.recording() });
 
 const routes = {
-  "GET /health": async () => ({ ok: true, version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, capabilities: ["appsInventory", "apkUpload", "apkInstallFlags", "urlInstall", "appLaunch", "clipboard", "adbPassthrough", "adbFiles", "unicodeText", "links", "netCheck", "sharedStream", "directStream", "agentStream", "directUpload", "directChunk", "directCall", "pushEvents", "frameGrid", "recordingTimeline", "screenshotScale", "screenshotWebp", "fileFetch", "uiTree", "egress", "appReset", "systemWrite", "talkback"], play_store: await playStoreImage(), avd: "t", api_level: 36, booted: await booted(), ...await hostInfo.fields(), ...(lifecycle.bootNote() ? { boot_note: lifecycle.bootNote() } : {}),
+  "GET /health": async () => healthReply({ version: RUNNER_VERSION, key: await runnerKey.fingerprint(), scripts: SCRIPTS_VERSION, image: await phoneImage(),
+    ...await lifecycle.readDevice(), host: await hostInfo.fields(), bootNote: lifecycle.bootNote(),
     busy: { viewers: scrcpy.viewers(), links: links.count(), work: requestsInFlight + lifecycle.work() + fetches.active() + (adbSlot.busy() ? 1 : 0),
       idle_ms: Date.now() - lastRequestAt } }),
 

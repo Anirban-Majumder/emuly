@@ -11,6 +11,8 @@ export type RunnerHealth = {
   busy?: { viewers?: number; links?: number; work?: number; idle_ms?: number };
   /** From runner 81 (phone/runner/host-info.mjs). Null when the runner is not sure. */
   image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null;
+  /** Newer runners (phone/runner/health.mjs). Absent: unknown, never "not booted" or a default image. */
+  device?: { state?: string; reason?: string }; configuration?: { play_store?: boolean; api_level?: number };
 };
 
 /** An integer in [min, max], else null. /health is external data: never trust its types. */
