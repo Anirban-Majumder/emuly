@@ -13,5 +13,5 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const { id } = await context.params;
   const identity = await getUser();
   if (!identity || identity.authKind !== "agent") return new Response(null, { status: 401 });
-  return relayStream({ userId: identity.id, id, query: runnerFeedQuery(new URL(request.url).searchParams), deadlineMs: RELAY_DEADLINE_MS });
+  return relayStream({ userId: identity.id, id, query: runnerFeedQuery(new URL(request.url).searchParams), deadlineMs: RELAY_DEADLINE_MS, needs: ["live_feed"] });
 }
