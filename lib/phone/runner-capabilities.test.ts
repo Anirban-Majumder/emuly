@@ -130,19 +130,19 @@ test("130-A2: two users with the same phone id never share an entry", async () =
   assert.deepEqual(asked, [7, 8], "user 8 did not get or clear the entry of user 7");
 });
 
-for (const [name, answer, version] of [
+for (const [name, answer, version, status = "failed"] of [
   ["a 502", () => new Response(JSON.stringify({ ok: true, capabilities: FULL }), { status: 502 }), null],
   ["a sign-in page with status 200", () => new Response("<html>Sign in</html>"), null],
   ["JSON null", () => Response.json(null), null],
-  ["{ ok: true } alone", () => Response.json({ ok: true }), null],
-  ["a version with no capabilities, as from the first runners", () => Response.json({ ok: true, version: 3 }), 3],
+  ["{ ok: true } alone", () => Response.json({ ok: true }), null, "incomplete"],
+  ["a version with no capabilities, as from the first runners", () => Response.json({ ok: true, version: 3 }), 3, "incomplete"],
   ["ok: false", () => Response.json({ ok: false, version: 124, capabilities: FULL }), 124],
   ["a list that is a string", report("apkUpload fileFetch"), 124],
   ["a list with a number in it", report([...FULL, 5]), 124],
-] as [string, () => Response, number | null][]) {
+] as [string, () => Response, number | null, string?][]) {
   test(`130-A3: ${name} gives no capability and is not kept`, async () => {
     const runner = fakeRunner(answer);
-    assert.deepEqual(await runner.cache.report(7, "p1"), { status: "failed", version, capabilities: [] });
+    assert.deepEqual(await runner.cache.report(7, "p1"), { status, version, capabilities: [] });
     await listOf(runner.cache, 7, "p1");
     assert.equal(runner.calls, 2, "asked again");
     runner.answer = report(FULL);
