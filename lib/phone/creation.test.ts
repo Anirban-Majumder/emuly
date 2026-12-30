@@ -33,6 +33,8 @@ test("the images, machine and Android release agree with setup, prebuild, devcon
   const setup = read("phone/scripts/setup.sh");
   const prebuild = read("phone/scripts/prebuild.sh");
   const runner = read("phone/runner/runner.mjs");
+  assert.equal(setup.match(/^IMAGE_STANDARD="([^"]+)"/m)?.[1], PHONE_IMAGES.standard.image);
+  assert.equal(setup.match(/^IMAGE_PLAYSTORE="([^"]+)"/m)?.[1], PHONE_IMAGES.playStore.image);
   const images = Object.values(PHONE_IMAGES).map(entry => entry.image).sort();
   for (const script of [setup, prebuild]) {
     assert.deepEqual([...new Set(script.match(/system-images;android-\d+;\w+;x86_64/g))].sort(), images);

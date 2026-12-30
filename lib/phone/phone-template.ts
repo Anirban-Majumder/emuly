@@ -6,6 +6,13 @@ const PHONE_TEMPLATE = {
   repository: "codewarnab/emuly", repositoryId: 1448948156,
 };
 
+/** Keep the existing character and length limits, plus Git branch component rules. */
+function validBranch(ref: string) {
+  return /^[\w./-]{1,100}$/.test(ref) && ref !== "HEAD" && !ref.startsWith("-") &&
+    !ref.endsWith(".") && !ref.includes("..") &&
+    ref.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
 // To test with another template repo (for example a fork with its own prebuild), set all of:
 //   EMULY_TEMPLATE_REPO=owner/name  EMULY_TEMPLATE_REPOSITORY_ID=<id>  EMULY_TEMPLATE_REF=<branch>
 //   EMULY_DEVCONTAINER_PATH=.devcontainer/phone/devcontainer.json
@@ -28,6 +35,6 @@ export function templateRepository(playStore = false) {
   // EMULY_TEMPLATE_REF: make phones from another branch, to test devcontainer changes before
   // they reach main. A codespace made from a branch with no prebuild runs onCreateCommand at create.
   const ref = process.env.EMULY_TEMPLATE_REF || undefined;
-  if (ref !== undefined && !/^[\w./-]{1,100}$/.test(ref)) throw new PhoneInputError("EMULY_TEMPLATE_REF must be a branch name.");
+  if (ref !== undefined && !validBranch(ref)) throw new PhoneInputError("EMULY_TEMPLATE_REF must be a branch name.");
   return { repository, repositoryId, devcontainerPath, ref };
 }

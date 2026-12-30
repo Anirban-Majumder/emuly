@@ -12,6 +12,7 @@ import { openTestDatabase } from "../data/test-database.ts";
 import { userSettings } from "../data/settings.ts";
 import { createGitHubClient, PHONE_MACHINE } from "../github/github.ts";
 import { createPhoneService } from "./phone-mutations.ts";
+import { openPhone } from "./open-phone.ts";
 import { createPhoneApi } from "./phone-api.ts";
 
 // Run the server action itself without a Next request context.
@@ -50,6 +51,8 @@ const cases: [string, Body, Record<string, string>?, number?][] = [
   ["custom", idle, custom], ["customPlay", play, custom], ["paths", idle, paths], ["pathsPlay", play, paths],
   ["templateRef", idle, { TEMPLATE_REF: "feature/test" }], ["private", idle], ["agent", idle],
   ["noId", idle, { TEMPLATE_REPO: custom.TEMPLATE_REPO }], ["badRef", idle, { TEMPLATE_REF: "bad ref" }],
+  ...["dev..test", "main.", "-dev", "HEAD", "/dev", "dev/", "dev//test", "dev/.test", "dev.lock/test", "x".repeat(101)]
+    .map(ref => ["badRef:" + ref, idle, { TEMPLATE_REF: ref }] as [string, Body, Record<string, string>]),
   ["missing", idle, {}, 0], ["500", idle, {}, 500], ["403", idle, {}, 403], ["404", idle, {}, 404],
   ...["idle_timeout_min", "device_preset", "play_store"].flatMap(field =>
     [null, "", {}, ...(field === "play_store" ? ["yes", "on", "true"] : ["unknown"])].map(value =>
@@ -113,7 +116,7 @@ test("dashboard and API creation through SQLite and GitHub, including quota on i
       configure(settings);
       status = code;
       posts.length = 0;
-      const api = createPhoneApi({ user: async () => user, service, template: templateRepository, clientIp,
+      const api = createPhoneApi({ baseUrl: () => "https://fixture.test", user: async () => user, service, template: templateRepository, clientIp,
         defaults: uid => userSettings(database, uid), usage: () => { throw new Error("unused"); } });
       const send = (input: Body) => api.create(new Request("https://fixture.test/v1/phones",
         { method: "POST", headers, body: JSON.stringify(input) }));
@@ -128,7 +131,17 @@ test("dashboard and API creation through SQLite and GitHub, including quota on i
         reply = (await mutatePhone({ message: "" }, form)).message;
       } else {
         const res = await send(body);
-        reply = [res.status, res.ok ? "created" : await res.text()];
+        let text = await res.text();
+        if (res.ok) {
+          const phone = db.prepare("SELECT id FROM phones WHERE user_id=?").get(id)?.id;
+          assert.ok(typeof phone === "string");
+          const wait = `/v1/phones/${phone}?wait_for=ready&timeout_s=60`;
+          assert.equal(text, JSON.stringify({ id: phone, status: "starting", wait,
+            open_phone: openPhone("https://fixture.test", phone),
+            message: `Create accepted. GET ${wait} answers when Android is ready, or after 60 s. Repeat it until done is true.` }));
+          text = text.replaceAll(phone, "phone-fixture");
+        }
+        reply = [res.status, text];
       }
       const rows = db.prepare("SELECT state, repo_full_name, machine, idle_timeout_min, device_preset, play_store, home_repair FROM phones WHERE user_id=?").all(id);
       const events = db.prepare("SELECT message FROM events WHERE user_id=? ORDER BY id").all(id).map(e => e.message);
