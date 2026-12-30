@@ -43,16 +43,21 @@ export function createDeviceState() {
     fail(reason) { last = { state: "failed", reason }; },
     /** Asks Android once. @param {() => Promise<boolean>} booted @returns {Promise<{ booted: boolean, device: Device }>} */
     async read(booted) {
-      // The state from before the question: a boot or a stop can end while adb answers.
       const at = last;
       const up = await booted();
-      if (at.state === "stopping") return { booted: up, device: at };
+      // A boot or a stop can begin or end while adb answers. Then the answer is old, and the newer step counts.
+      const now = last;
+      if (now.state === "stopping") return { booted: up, device: now };
       if (up) {
+        if (at.state === "stopping") return { booted: up, device: at };
         // An Android that answers clears an old failure. During a boot, the end of the boot decides.
-        if (at === last && at.state !== "booting") last = { state: "ready" };
+        if (at === now && now.state !== "booting" && now.state !== "ready") last = { state: "ready" };
         return { booted: up, device: { state: "ready" } };
       }
-      return { booted: up, device: at.state === "ready" ? { state: "failed", reason: "android_not_answering" } : at };
+      if (now.state !== "ready") return { booted: up, device: now };
+      if (at === now) return { booted: up, device: { state: "failed", reason: "android_not_answering" } };
+      // Ready since the question: this "no" says nothing about Android now.
+      return { booted: up, device: at.state === "booting" ? at : {} };
     },
   };
 }

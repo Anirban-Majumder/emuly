@@ -50,6 +50,51 @@ test("an answer from before a stop does not make a stopped phone ready", async (
   assert.deepEqual((await device.read(down)).device, { state: "stopped" });
 });
 
+type DeviceState = ReturnType<typeof createDeviceState>;
+/** One read whose answer comes only after `meanwhile`. */
+async function readDuring(before: (device: DeviceState) => void, meanwhile: (device: DeviceState) => void, answer: boolean) {
+  const device = createDeviceState();
+  before(device);
+  let reply: (up: boolean) => void = () => {};
+  const read = device.read(() => new Promise(done => { reply = done; }));
+  meanwhile(device);
+  reply(answer);
+  return { read: await read, device };
+}
+const ready = (device: DeviceState) => device.set("ready");
+
+for (const [name, before, meanwhile, want] of [
+  ["a stop begins", ready, d => d.set("stopping"), { state: "stopping" }],
+  ["a stop begins and ends", ready, d => { d.set("stopping"); d.set("stopped"); }, { state: "stopped" }],
+  ["a running stop ends", d => d.set("stopping"), d => d.set("stopped"), { state: "stopped" }],
+  ["a stop fails", ready, d => { d.set("stopping"); d.fail("stop_failed"); }, { state: "failed", reason: "stop_failed" }],
+  ["a boot begins", ready, d => d.set("booting"), { state: "booting" }],
+  ["a boot begins after a failure", d => d.fail("boot_timeout"), d => d.set("booting"), { state: "booting" }],
+  ["a running boot fails", d => d.set("booting"), d => d.fail("emulator_exited"), { state: "failed", reason: "emulator_exited" }],
+  ["a boot begins and fails", ready, d => { d.set("booting"); d.fail("emulator_exited"); }, { state: "failed", reason: "emulator_exited" }],
+  // The "no" is older than the good boot, so the reply must not say "ready" with booted: false, and not "failed".
+  ["a running boot ends well", d => d.set("booting"), ready, { state: "booting" }],
+  ["a boot begins and ends well", ready, d => { d.set("booting"); d.set("ready"); }, {}],
+] as [string, (device: DeviceState) => void, (device: DeviceState) => void, object][]) {
+  test(`Android does not answer, and meanwhile ${name}`, async () => {
+    assert.deepEqual((await readDuring(before, meanwhile, false)).read, { booted: false, device: want });
+  });
+}
+
+test("Android answers, and meanwhile a stop begins: the reply shows the stop", async () => {
+  assert.deepEqual((await readDuring(ready, d => d.set("stopping"), true)).read, { booted: true, device: { state: "stopping" } });
+});
+
+test("a good answer to another reader does not hide a dead emulator", async () => {
+  const device = createDeviceState();
+  ready(device);
+  let answer: (up: boolean) => void = () => {};
+  const slow = device.read(() => new Promise(done => { answer = done; }));
+  await device.read(up);
+  answer(false);
+  assert.deepEqual((await slow).device, { state: "failed", reason: "android_not_answering" });
+});
+
 test("one health read asks Android one time", async () => {
   let asks = 0;
   for (const state of ["booting", "ready", "stopping", "stopped"] as const) {
