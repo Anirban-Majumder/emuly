@@ -7,6 +7,8 @@ import { runnerKeyFingerprint, runnerSecret } from "./direct-ticket.ts";
 import { createRunnerUpgrade } from "./runner-upgrade.ts";
 
 process.env.EMULY_TOKEN_KEY ??= Buffer.alloc(32, 7).toString("base64");
+// A secret in the shell would change the expected runner key.
+delete process.env.EMULY_DIRECT_SECRET;
 const SPACE = "space-a";
 const STANDARD: PhoneChoices = { preset: "generic", playStore: false };
 
@@ -105,7 +107,7 @@ test("the Apps update writes the saved screen and Android image, and nothing for
   assert.match(await run({ device_preset: "generic", play_store: 0 }) ?? "", /google_apis;x86_64'\nEMULY_PRESET=generic\n/);
   assert.equal(await run({ device_preset: "pixel_12" }), undefined);
 
-  const refused = createRunnerUpgrade({ phone: async () => ({ codespace_name: SPACE, device_preset: "pixel_12" }), setup: async () => ({ state: "failed" }),
+  const refused = createRunnerUpgrade({ phone: async () => ({ codespace_name: SPACE, device_preset: "pixel_12" }), setup: async () => ({ state: "working", reason: "unknown_choices" }),
     lease: (_id, work) => work(), changed: () => {}, ready: () => {} });
-  await assert.rejects(refused(1, "phone-a"), { status: 409, code: "unknown_phone_settings", message: /cannot update the phone\. The phone still works/ });
+  await assert.rejects(refused(1, "phone-a"), { status: 409, code: "not_available", message: /cannot update the phone\. The phone still works/ });
 });

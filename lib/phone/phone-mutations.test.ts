@@ -1173,35 +1173,39 @@ test("a runner that autostart.sh started skips setup over SSH and goes straight 
   } finally { await f.close(); }
 });
 
-test("the wake check and setup get the saved choices; choices of a newer deploy install nothing and say so", async () => {
+test("the wake check and setup get the saved choices; choices of a newer deploy are left to its server, then the start ends with the reason", async () => {
   const f = fixture(async () => Response.json({ codespaces: [space("generated-phone-aaaa", "Available")] }));
   const seen: unknown[] = [];
   const setup = Object.assign(async (_user: number, _name: string, choices: unknown) => {
     seen.push(["setup", choices]);
-    return { state: "failed" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
+    if (choices) throw new Error("apt failed");
+    return { state: "working" as const, reason: "unknown_choices" as const, cursor: 0, progress: [], freshness: "unavailable" as const };
   }, { quickCheck: async (_user: number, _name: string, choices: unknown) => { seen.push(["check", choices]); return false; } });
   const service = createPhoneService({ sleep: background, database: f.asyncDatabase, github: f.github, encrypt: (plain, context) => seal(plain, key, context), setup });
-  const start = async (preset: string, playStore: number) => {
+  const start = async (preset: string, playStore: number, minutesAgo = 0) => {
     seen.length = 0;
     f.database.prepare("DELETE FROM phone_setup_attempts").run();
-    f.database.prepare("UPDATE phones SET device_preset = ?, play_store = ? WHERE id = 'phone-aaaa'").run(preset, playStore);
+    f.database.prepare("UPDATE phones SET device_preset = ?, play_store = ?, last_started_at = ? WHERE id = 'phone-aaaa'").run(preset, playStore, new Date(Date.now() - minutesAgo * 60_000).toISOString());
     await service.sync(1);
     for (let i = 0; i < 50 && seen.length < 2; i++) await flush();
-    await flush();
+    for (let i = 0; i < 10; i++) await flush();
     return [...seen];
   };
+  const phone = () => f.database.prepare("SELECT state, state_detail FROM phones WHERE id = 'phone-aaaa'").get()!;
   try {
     f.add("phone-aaaa");
     const saved = { preset: "pixel_9", playStore: true };
     assert.deepEqual(await start("pixel_9", 1), [["check", saved], ["setup", saved]]);
-    f.database.prepare("UPDATE phones SET last_stopped_at = NULL, last_started_at = ?").run(new Date().toISOString());
-    assert.deepEqual(await start("pixel_12", 0), [], "a new phone is left to the server that knows its choices");
-    assert.equal(f.database.prepare("SELECT count(*) AS n FROM phone_setup_attempts").get()!.n, 0, "with no retry time that this server must wait for");
-    f.database.prepare("UPDATE phones SET last_started_at = ?").run(new Date(Date.now() - 11 * 60_000).toISOString());
-    assert.deepEqual(await start("pixel_12", 0), [["check", null], ["setup", null]]);
-    const phone = f.database.prepare("SELECT state, state_detail FROM phones WHERE id = 'phone-aaaa'").get()!;
-    assert.equal(phone.state, "booting");
-    assert.match(String(phone.state_detail), /does not know this phone's settings.*changed nothing.*after Emuly is updated/);
+
+    assert.deepEqual(await start("pixel_12", 0), [["check", null], ["setup", null]], "one try, not a chain of them");
+    assert.equal(phone().state, "booting");
+    const { failed, retry_at } = f.database.prepare("SELECT failed, retry_at FROM phone_setup_attempts").get() as { failed: number; retry_at: number };
+    assert.equal(failed, 0);
+    assert.ok(retry_at - Date.now() <= 20_000, "a server that knows the choices does not wait 10 minutes");
+
+    await start("pixel_12", 0, 31);
+    assert.equal(phone().state, "error");
+    assert.match(String(phone().state_detail), /does not know this phone's settings.*installed nothing.*after Emuly is updated/);
   } finally { await f.close(); }
 });
 

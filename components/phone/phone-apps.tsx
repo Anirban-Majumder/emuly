@@ -320,7 +320,7 @@ export function PhoneApps({ id, ready, push }: { id: string; ready: boolean; pus
       const result = await api("apps/update", parseRunnerUpdate, { method: "POST" });
       if (result.status === "ready") { setNeedsUpdate(false); setNotice("App installation is ready."); void refresh(); void refreshOperation(); }
       else setNotice("Updating phone support. Select Check update again in a few seconds. The live screen may reconnect.");
-    } catch { setError("Phone update status is unavailable. Check the update again."); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Phone update status is unavailable. Check the update again."); }
     finally { setUpdating(false); }
   }
   const blocked = !ready || busy || active || needsUpdate;

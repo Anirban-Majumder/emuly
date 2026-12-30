@@ -10,7 +10,7 @@ type StoredPhone = { codespace_name: string; device_preset?: unknown; play_store
  */
 export function createRunnerUpgrade({ phone, setup, lease, changed, ready }: {
   phone: (userId: number, id: string) => Promise<StoredPhone | null | undefined>;
-  setup: (userId: number, codespaceName: string, choices: PhoneChoices | null) => Promise<Pick<SetupResult, "state">>;
+  setup: (userId: number, codespaceName: string, choices: PhoneChoices | null) => Promise<Pick<SetupResult, "state" | "reason">>;
   /** Runs work under the phone's setup lease. */
   lease: (id: string, work: () => Promise<{ status: string }>) => Promise<{ status: string }>;
   /** Setup ran, so the runner may report other features now. */
@@ -27,9 +27,9 @@ export function createRunnerUpgrade({ phone, setup, lease, changed, ready }: {
       const stored = await phone(userId, id);
       if (!stored) throw new Error("Phone not found");
       const choices = savedChoices(stored);
-      const { state } = await setup(userId, stored.codespace_name, choices);
+      const { state, reason } = await setup(userId, stored.codespace_name, choices);
       // The general advice after a failed update is a stop and a start, and that start would fail too.
-      if (state === "failed" && !choices) throw new InputError(409, "This version of Emuly does not know this phone's settings, so it cannot update the phone. The phone still works. Do not stop it for this update.", undefined, "unknown_phone_settings");
+      if (reason === "unknown_choices") throw new InputError(409, "This version of Emuly does not know this phone's settings, so it cannot update the phone. The phone still works. Do not stop it for this update.", undefined, "not_available");
       if (state === "failed") throw new Error("Phone setup failed. Try again.");
       changed(userId, id);
       if (state === "ready") ready(userId, id, stored.codespace_name);

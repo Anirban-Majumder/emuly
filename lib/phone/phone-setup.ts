@@ -29,8 +29,11 @@ const QUICK_CHECK_PAUSE_MS = 1_000;
 export class PhoneSetupError extends Error {}
 export type SetupStatus = "ready" | "working";
 export type SetupResult = { state: SetupStatus | "failed"; cursor: number; progress: Step[]; freshness: "observed" | "unavailable";
-  /** The failed files are those of a newer server, so this server did not replace them. */
-  newerFiles?: true };
+  /**
+   * unknown_choices ("working"): this server does not know the phone's saved choices, and nothing usable is installed.
+   * Another server may install it. newer_files ("failed"): the files of a newer server do not start, and they stay.
+   */
+  reason?: "unknown_choices" | "newer_files" };
 
 /** Runs in the codespace in the background, so no connection stays open while Android installs. */
 const RUN = `#!/usr/bin/env bash
@@ -63,7 +66,7 @@ touch .failed
  * exits 1 with a fixed failure marker after a failed run, allowing a later retry.
  * It never writes over the files of a newer server (rules: runner-compatibility.ts). `preset` null: this server does not
  * know the phone's choices. The script then holds no files. It writes the keys, uses or starts what is installed,
- * and fails when that is older than this server.
+ * and prints EMULY_UNKNOWN when nothing usable is installed.
  */
 export function setupScript(cursor = 0, preset: string | null = DEFAULT_DEVICE_PRESET, directKey?: string, eventsFile?: string, runnerKey?: string, playStore = false) {
   const known = preset !== null;
@@ -115,6 +118,11 @@ emuly_reason() {
   h=$(curl -fsS -m 3 http://127.0.0.1:${PORTS.RUNNER}/health 2>/dev/null | grep -oE '"(version|scripts)":("[^"]*"|[0-9]+)' | tr '\\n' ' ')
   echo "EMULY_REASON $1 health=[$h] want_version=${RUNNER_VERSION} want_scripts=${hash} runners=$(pgrep -fc 'runner/runner.mjs')"
 }
+# A newer server finished its setup here: use or start its files, never write over them.
+# Without .setup-done that setup stopped half way, so its files do not count.
+installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
+newer=
+if [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ]; then newer=1; echo EMULY_NEWER; fi
 # Each launch writes .pid and a report removes it. So .failed without .pid is old: an earlier run.sh failed after the report.
 [ -f .pid ] || rm -f .failed
 if [ -f .failed ]; then rm -f .failed .pid; echo EMULY_FAILED; exit 1; fi
@@ -137,11 +145,7 @@ emuly_wait() {
   emuly_reason waiting; echo EMULY_WORKING; exit 0
 }
 emuly_wait
-# A newer server finished its setup here, but its runner does not answer: start those files again, never write over them.
-# Without .setup-done that setup stopped half way, so its files do not count.
-installed=$(sed -n 's/^const RUNNER_VERSION = \\([0-9]*\\);.*/\\1/p' runner/contracts.mjs 2>/dev/null | head -n 1)
-if [ -f .setup-done ] && [ "\${installed:-0}" -${known ? "gt" : "ge"} ${RUNNER_VERSION} ]; then
-  echo EMULY_NEWER
+if [ -n "$newer" ]; then
   bash scripts/autostart.sh
   emuly_wait final
   # run.sh ended before the wait looked at it. The next try must not report its .failed again.
@@ -165,7 +169,7 @@ ph_end
 emuly_wait final
 # Reached only when emuly_wait returns at once: launch-setup.sh left no live .pid to wait on.
 emuly_reason launched
-echo EMULY_WORKING` : `emuly_reason unknown_choices; echo EMULY_FAILED; exit 1`}
+echo EMULY_WORKING` : `emuly_reason unknown_choices; echo EMULY_UNKNOWN`}
 `;
 }
 
@@ -279,6 +283,7 @@ export function createPhoneSetup({ token, exec = codespaceExec, openPort = openC
     if (reason && !output.includes("EMULY_READY")) console.warn(`[setup] ${codespaceName} ${reason.slice(13, 240).replace(/[^\w .:=\[\]"-]/g, "_")}`);
     if (result.code === 0 && output.includes("EMULY_READY")) return { state: "ready", ...progress };
     if (result.code === 0 && output.includes("EMULY_WORKING")) return { state: "working", ...progress };
-    return { state: "failed", ...progress, ...(output.includes("EMULY_NEWER") ? { newerFiles: true as const } : {}) };
+    if (result.code === 0 && output.includes("EMULY_UNKNOWN")) return { state: "working", ...progress, reason: "unknown_choices" };
+    return { state: "failed", ...progress, ...(output.includes("EMULY_NEWER") ? { reason: "newer_files" as const } : {}) };
   }, { collect, quickCheck, readHealth });
 }
