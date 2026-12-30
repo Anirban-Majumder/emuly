@@ -7,6 +7,8 @@ import { appsCheck, appsRunnerGate, directChunkGate } from "./apps-runner-gate.t
 import { createPhoneAppsApi } from "./phone-apps-api.ts";
 import { parsePhoneError, parseUnavailable } from "./phone-response.ts";
 import { createRunnerCapabilities } from "./runner-capabilities.ts";
+import { addAgentHelp } from "../agent-help.ts";
+import { V1_ROUTES } from "../v1-routes.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const EVERY = [...new Set(Object.values(PHONE_ACTIONS).flatMap((action): readonly string[] => action.needs)), "directChunk"];
@@ -169,4 +171,76 @@ test("an update by another process reaches the dashboard on the next list, and a
 test("a path with no action cannot run", () => {
   assert.throws(() => appsActions("/new-route"));
   assert.equal(refusalOf({ status: "ok", version: RUNNER_VERSION, capabilities: [] }, ["live_feed"])?.reason, "unsupported");
+});
+
+const REFUSED: [name: string, call: Call, runnerHas: string[], message: string, fix: Record<string, unknown> | undefined][] = [
+  ["an upload, with links", ["POST", "app-installs?direct=1", upload], ["urlInstall"],
+    "Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs", body: { source: "url", key: "", url: "<public HTTPS link to the APK>" } }],
+  ["an upload, without links", ["POST", "app-installs?direct=1", upload], ["adbPassthrough", "appLaunch"], "Uploading an APK is not supported on this phone.", undefined],
+  ["an upload with -g, when a link install cannot take -g", ["POST", "app-installs?direct=1", { ...upload, grantPermissions: true }], ["urlInstall"],
+    "Uploading an APK is not supported on this phone.", undefined],
+  ["a link, with direct uploads", ["POST", "app-installs", link], ["apkUpload", "directChunk"],
+    "Installing from a link is not supported on this phone. Upload the APK file instead.",
+    { method: "POST", path: "/v1/phones/p1/app-installs?direct=1", body: { source: "upload", key: "", filename: "<name>.apk", totalBytes: "<APK size in bytes>" } }],
+  ["a link, when an upload needs the limited relay", ["POST", "app-installs", link], ["apkUpload"], "Installing from a link is not supported on this phone.", undefined],
+  ["-g", ["POST", "app-installs", { ...link, grantPermissions: true }], ["urlInstall", "apkUpload", "directChunk", "adbPassthrough"],
+    "APK not installed. Installing with -g or --abi is not supported on this phone.", undefined],
+  ["clear_data, with adb", ["POST", "apps/open", { ...open, clear_data: true, restart: true }], ["appLaunch", "adbPassthrough"],
+    "Clearing an app's data is not supported on this phone. The app was not opened. Clear its data with adb (pm clear), then open it.",
+    { method: "POST", path: "/v1/phones/p1/adb", body: { args: ["shell", "pm", "clear", "com.example.app"] }, then: { method: "POST", path: "/v1/phones/p1/apps/open", body: open } }],
+  ["restart, with adb", ["POST", "apps/open", { ...open, restart: true }], ["appLaunch", "adbPassthrough"],
+    "Restarting an app is not supported on this phone. The app was not opened. Stop it with adb (am force-stop), then open it.",
+    { method: "POST", path: "/v1/phones/p1/adb", body: { args: ["shell", "am", "force-stop", "com.example.app"] }, then: { method: "POST", path: "/v1/phones/p1/apps/open", body: open } }],
+  ["restart, without adb", ["POST", "apps/open", { ...open, restart: true }], ["appLaunch"], "Restarting an app is not supported on this phone.", undefined],
+  ["a file fetch", ["POST", "file-fetches", { url: "https://example.com/a", dest: "/sdcard/a" }], ["urlInstall", "adbPassthrough"], "Downloading a file to the phone is not supported on this phone.", undefined],
+];
+for (const [name, call, runnerHas, message, fix] of REFUSED) {
+  test(`132-A1, A2: ${name}: names the action, and gives another way only if this caller can use it`, async () => {
+    const { status, body } = await setup(health(runnerHas)).call(call);
+    const got = body.fix as { method: string; path: string; body: Record<string, unknown> } | undefined;
+    if (got && "key" in got.body) { assert.match(String(got.body.key), /^[0-9a-f-]{36}$/); got.body.key = ""; }
+    assert.deepEqual({ status, ...body }, { status: 422, error: "unsupported_action", message, ...(fix ? { fix } : {}) });
+    assert.deepEqual(parsePhoneError(body), { error: "unsupported_action", message }, "132-A4");
+    if (got) assert.ok(V1_ROUTES.includes(`${got.method} ${got.path.split("?")[0].replace("/p1/", "/{id}/")}`), `${got.path} is a real route`);
+
+    // The dashboard has no adb and no API calls: it gets no fix, and no advice about adb.
+    const panel = (await setup(health(runnerHas), { authKind: "session" }).call(call)).body;
+    assert.equal(panel.fix, undefined);
+    assert.doesNotMatch(String(panel.message), /adb/);
+    // Refused for another reason: no advice at all.
+    for (const other of [health(runnerHas, OLD), () => new Response("", { status: 502 })]) {
+      const reply = (await setup(other).call(call)).body;
+      assert.equal(reply.fix, undefined);
+      assert.doesNotMatch(String(reply.message), /instead|adb \(/);
+    }
+  });
+}
+
+test("132-A2: a caller without the right to install gets its own error and no suggestion", async () => {
+  for (const [options, status, error] of [[{ signedIn: false }, 401, "unauthorized"], [{ owned: false }, 404, "not_found"]] as const) {
+    const reply = await setup(health(["urlInstall"]), options).call(["POST", "app-installs", upload]);
+    assert.deepEqual([reply.status, reply.body.error], [status, error]);
+    assert.doesNotMatch(JSON.stringify(reply.body), /HTTPS link instead|fix/);
+  }
+});
+
+test("132-A3: an agent that follows fix does not loop on apps/update", async () => {
+  const { call, state, count } = setup(health([...EVERY].filter(name => name !== "apkUpload"), OLD));
+  const help = (body: Record<string, unknown>, status: number) => addAgentHelp(body, { status, pathname: "/v1/phones/p1/app-installs", headers: new Headers({ authorization: "Bearer k" }), baseUrl: "https://emuly.test", retryAfter: null });
+  const first = await call(["POST", "app-installs", upload]);
+  assert.equal((help(first.body, first.status).fix as { path: string }).path, "/v1/phones/p1/apps/update");
+  // The update gives the current runner, which still has no upload.
+  state.answer = health(EVERY.filter(name => name !== "apkUpload"));
+  const second = await call(["POST", "app-installs", upload]);
+  const helped = help(second.body, second.status);
+  assert.equal(helped.error, "unsupported_action");
+  assert.equal(String(helped.docs).split("#")[1], "unsupported_action");
+  assert.doesNotMatch(JSON.stringify(helped), /apps\/update/);
+  const { method, path, body } = helped.fix as { method: string; path: string; body: Record<string, unknown> };
+  assert.equal((await call([method, path.split("/p1/")[1], body])).status, 400, "a placeholder never installs a wrong file");
+  assert.equal(count.runner, 0);
+  assert.equal((await call([method, path.split("/p1/")[1], { ...body, url: link.url }])).status, 202, "the suggested way works");
+  const none = await setup(health([])).call(["POST", "app-installs", upload]);
+  assert.equal(help(none.body, none.status).fix, undefined);
 });

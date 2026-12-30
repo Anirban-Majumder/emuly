@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
+import type { Fix } from "../agent-help.ts";
 import { RUNNER_VERSION } from "../../phone/runner/contracts.mjs";
-import { formatAppsActionError, type AppsActionUnavailableReason, type UnavailableControls } from "./phone-response.ts";
+import { formatAppsActionError, type AppsActionUnavailableReason, type FormattedPhoneError, type UnavailableControls } from "./phone-response.ts";
 import type { RunnerReport } from "./runner-capabilities.ts";
 
 /**
@@ -22,12 +24,12 @@ export const PHONE_ACTIONS = {
 } as const satisfies Record<string, { needs: readonly string[]; name: string }>;
 export type PhoneAction = keyof typeof PHONE_ACTIONS;
 
-type AppsJson = { source?: unknown; restart?: unknown; clear_data?: unknown; grantPermissions?: unknown; abi?: unknown };
+type AppsJson = { packageId?: unknown; source?: unknown; restart?: unknown; clear_data?: unknown; grantPermissions?: unknown; abi?: unknown };
 
 /** What one Apps call does. A path with no entry throws: a new route must name its action before it can run. */
 export function appsActions(path: string, json?: AppsJson): PhoneAction[] {
   if (path === "/apps") return ["list"];
-  if (path === "/apps/open") return ["open", ...(json?.restart ? ["restart" as const] : []), ...(json?.clear_data ? ["clear_data" as const] : [])];
+  if (path === "/apps/open") return ["open", ...(json?.clear_data ? ["clear_data" as const] : []), ...(json?.restart ? ["restart" as const] : [])];
   // Only a create has a body.
   if (path === "/app-installs" && json) return [json.source === "upload" ? "apk_upload" : "url_install",
     ...(json.grantPermissions || json.abi ? ["install_flags" as const] : [])];
@@ -54,8 +56,36 @@ export function refusalOf(report: RunnerReport | null, actions: readonly PhoneAc
   return action && { action, reason: old || report.version === null ? "outdated" : "unsupported" };
 }
 
-export function refusalError(id: string, { action, reason }: Refusal) {
-  return formatAppsActionError({ phoneId: id, action: PHONE_ACTIONS[action].name, reason });
+/** `agent`: the caller has an agent key, so it can call the API itself. The dashboard has only its own controls. */
+export type RefusedCall = { id: string; report: RunnerReport | null; actions: readonly PhoneAction[]; json?: AppsJson; agent: boolean };
+
+/**
+ * Another way to the same result, only if this caller can use it now: the runner has it, and the caller has the
+ * right to it. An upload and a link are the same route with the same rights. `fix` is the call for an agent.
+ */
+function alternativeTo({ action }: Refusal, { id, report, actions, json, agent }: RefusedCall): { text: string; fix: Fix } | undefined {
+  const can = (...names: string[]) => names.every(name => report!.capabilities.includes(name));
+  const phone = `/v1/phones/${encodeURIComponent(id)}`;
+  // The other source must take the same options, or the install would lose them.
+  const flags = actions.includes("install_flags") ? PHONE_ACTIONS.install_flags.needs : [];
+  if (action === "apk_upload" && can(...PHONE_ACTIONS.url_install.needs, ...flags)) return { text: "Install the app from a public HTTPS link instead.",
+    fix: { method: "POST", path: `${phone}/app-installs`, body: { source: "url", key: randomUUID(), url: "<public HTTPS link to the APK>" } } };
+  // Without direct chunks, the daily relay limit could refuse the upload.
+  if (action === "url_install" && can(...PHONE_ACTIONS.apk_upload.needs, "directChunk", ...flags)) return { text: "Upload the APK file instead.",
+    fix: { method: "POST", path: `${phone}/app-installs?direct=1`, body: { source: "upload", key: randomUUID(), filename: "<name>.apk", totalBytes: "<APK size in bytes>" } } };
+  if ((action === "restart" || action === "clear_data") && agent && can("adbPassthrough")) {
+    const clear = action === "clear_data", packageId = json?.packageId;
+    return { text: `The app was not opened. ${clear ? "Clear its data with adb (pm clear)" : "Stop it with adb (am force-stop)"}, then open it.`,
+      fix: { method: "POST", path: `${phone}/adb`, body: { args: ["shell", ...(clear ? ["pm", "clear"] : ["am", "force-stop"]), packageId] },
+        then: { method: "POST", path: `${phone}/apps/open`, body: { packageId } } } };
+  }
+  return undefined;
+}
+
+export function refusalError(refusal: Refusal, call: RefusedCall): FormattedPhoneError {
+  const alternative = refusal.reason === "unsupported" ? alternativeTo(refusal, call) : undefined;
+  const error = formatAppsActionError({ phoneId: call.id, action: PHONE_ACTIONS[refusal.action].name, reason: refusal.reason, alternative: alternative?.text });
+  return alternative && call.agent ? { ...error, body: { ...error.body, fix: alternative.fix } } : error;
 }
 
 /** The actions with a control in the Apps panel. */
@@ -66,7 +96,7 @@ export function unavailableControls(id: string, report: RunnerReport | null): Un
   const entries = PANEL_ACTIONS.flatMap(action => {
     const refusal = refusalOf(report, [action]);
     // Unknown locks no control: the server decides again on the click, and a short fault must not need a refresh.
-    return refusal && refusal.reason !== "unknown" ? [[action, refusalError(id, refusal).body] as const] : [];
+    return refusal && refusal.reason !== "unknown" ? [[action, refusalError(refusal, { id, report, actions: [action], agent: false }).body] as const] : [];
   });
   return entries.length ? Object.fromEntries(entries) : undefined;
 }

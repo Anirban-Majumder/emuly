@@ -1,4 +1,5 @@
 import { PORTS } from "../../phone/runner/contracts.mjs";
+import type { Fix } from "../agent-help.ts";
 import { canonicalCode } from "../error-codes.ts";
 import { APK_MAX_BYTES, isAppInstallStage, type AppInstall, type InstalledApp } from "./phone-apps-contract.ts";
 
@@ -125,7 +126,8 @@ export function parseUnavailable(value: unknown): UnavailableControls {
 
 export type FormattedPhoneError = {
   status: number;
-  body: { error: string; message: string };
+  /** `fix` is for an agent (lib/agent-help.ts). */
+  body: { error: string; message: string; fix?: Fix };
 };
 
 /**

@@ -135,7 +135,7 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
       { name: "control", type: "boolean", note: "Default true. false makes a read-only feed." }],
     example: {},
     reply: { url: "wss://<codespace>-8791.app.github.dev/agent?ticket=...", relay: false, expires_in: 30, max_seconds: 1800, quality: "bot", control: true, protocol: 1 },
-    errors: ["invalid_input", "forbidden", "phone_not_ready", "runner_update_required"], docs: FEED },
+    errors: ["invalid_input", "forbidden", "phone_not_ready", "runner_update_required", "unsupported_action"], docs: FEED },
   { method: "GET", path: "/v1/phones/{id}/stream", auth: "key", summary: "The live feed through Emuly (WebSocket), when stream-ticket returns relay: true. Send the key as a Bearer header.",
     query: [{ name: "quality", type: "string", values: ["bot", "saver", "auto"] }, { name: "control", type: "string", values: ["0", "1"], note: "0 is read-only." }],
     docs: FEED },
@@ -204,9 +204,9 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
       { name: "t_s", type: "number", note: "frame: video time in seconds instead of event." }], docs: SHOTS },
 
   // Apps.
-  { method: "GET", path: "/v1/phones/{id}/apps", auth: "key", summary: "Installed apps with packageId and label.", docs: APPS },
+  { method: "GET", path: "/v1/phones/{id}/apps", auth: "key", summary: "Installed apps with packageId and label.", errors: ["unsupported_action", "runner_update_required"], docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/apps/open", auth: "key", summary: "Open an app by its package id.",
-    body: [{ name: "packageId", type: "string", required: true }], example: { packageId: "com.android.settings" }, errors: ["invalid_package", "launch_failed"], docs: APPS },
+    body: [{ name: "packageId", type: "string", required: true }], example: { packageId: "com.android.settings" }, errors: ["invalid_package", "launch_failed", "unsupported_action", "runner_update_required"], docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/apps/update", auth: "key", summary: "Update the phone's helper app. Repeat until status is ready.", docs: APPS },
   { method: "GET", path: "/v1/phones/{id}/app-installs", auth: "key", summary: "List install jobs.", docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/app-installs", auth: "key", summary: "Install an APK from an HTTPS URL or an upload. Then poll the operation.",
@@ -218,7 +218,7 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
       { name: "abi", type: "string", values: [...INSTALL_ABIS], note: "Choose the native ABI (adb install --abi)." },
       { name: "allowDowngrade", type: "boolean", note: "Install an older version over a newer one (adb install -d). Default false." }],
     query: [{ name: "direct", type: "string", values: ["1"], note: "source upload: also return a direct chunk ticket, for PUTs straight to the phone. Always send it: after 10 relay uploads a day, an upload without it gets 429 direct_upload_required. The answer has relay.spent when those 10 are used: emuly install then sends through gh if the direct url is blocked." }],
-    example: { source: "url", key: "6f1c2d1e-8a7b-4c4d-9e2f-0a1b2c3d4e5f", url: "https://example.com/app.apk" }, docs: APPS },
+    example: { source: "url", key: "6f1c2d1e-8a7b-4c4d-9e2f-0a1b2c3d4e5f", url: "https://example.com/app.apk" }, errors: ["unsupported_action", "runner_update_required"], docs: APPS },
   { method: "GET", path: "/v1/phones/{id}/app-installs/{operationId}", auth: "key", summary: "One install job. Poll until stage is succeeded, failed, cancelled, expired or interrupted.",
     query: [{ name: "direct", type: "string", values: ["1"], note: "Also return a direct upload ticket." }], docs: APPS },
   { method: "PUT", path: "/v1/phones/{id}/app-installs/{operationId}/content", auth: "key", summary: "Upload one chunk (4 MiB) of the APK through the Emuly relay. It has a daily limit per account (500 MB by default); over it, 429 relay_quota_exceeded names the direct upload. After a failed direct chunk, optionally send X-Emuly-Direct-Error (dns, timeout, refused, reset, tls or http_<status>) on the first one.", consumes: "application/octet-stream", docs: APPS },
@@ -229,7 +229,7 @@ export const V1_API_SPEC: readonly RouteSpec[] = [
   { method: "GET", path: "/v1/phones/{id}/file-fetches", auth: "key", summary: "List file fetch jobs.", docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/file-fetches", auth: "key", summary: "Download a file from an HTTPS URL onto the phone.",
     body: [UUID_KEY, { name: "url", type: "string", required: true }, { name: "dest", type: "string", required: true, note: "A path on the phone, for example /sdcard/Download/data.json." }],
-    example: { key: "6f1c2d1e-8a7b-4c4d-9e2f-0a1b2c3d4e5f", url: "https://example.com/data.json", dest: "/sdcard/Download/data.json" }, docs: APPS },
+    example: { key: "6f1c2d1e-8a7b-4c4d-9e2f-0a1b2c3d4e5f", url: "https://example.com/data.json", dest: "/sdcard/Download/data.json" }, errors: ["unsupported_action", "runner_update_required"], docs: APPS },
   { method: "GET", path: "/v1/phones/{id}/file-fetches/{fetchId}", auth: "key", summary: "One fetch job. Poll until stage is done, failed or cancelled.", docs: APPS },
   { method: "POST", path: "/v1/phones/{id}/file-fetches/{fetchId}/cancel", auth: "key", summary: "Cancel a fetch (not while pushing).", docs: APPS },
 
