@@ -1,4 +1,5 @@
 import { PORTS } from "../../phone/runner/contracts.mjs";
+import type { Fix } from "../agent-help.ts";
 import { canonicalCode } from "../error-codes.ts";
 import { APK_MAX_BYTES, isAppInstallStage, type AppInstall, type InstalledApp } from "./phone-apps-contract.ts";
 
@@ -97,6 +98,62 @@ export function parseAppOpened(value: unknown): { ok: true } {
 /** The one fix for every `runner_update_required`: the agent can do it alone, with no click from the user. */
 export function runnerUpdateMessage(id: string, what: string): string {
   return `${what} needs a newer phone runner. POST /v1/phones/${id}/apps/update and repeat it until it returns {"status":"ready"}, then retry. If it fails, stop and start the phone.`;
+}
+
+/** Why a feature check refused (phone-actions.ts). Permission errors never get here: login and owner come first. */
+export type AppsActionUnavailableReason = "unsupported" | "outdated" | "unknown";
+
+type AppsActionErrorInput = {
+  phoneId: string;
+  action: string;
+  reason: AppsActionUnavailableReason;
+  /** Plain-language alternative, supplied only when the caller is allowed to use it. */
+  alternative?: string;
+};
+
+/** True when a feature check refused: the phone cannot do this at all, so a retry is no help. */
+export const isFeatureRefusal = (code: string | undefined) => code === "runner_update_required" || code === "unsupported_action";
+
+/** The controls of the Apps panel, named as in PHONE_ACTIONS (phone-actions.ts, which the browser cannot load). */
+export const PANEL_CONTROLS = ["open", "url_install", "apk_upload"] as const;
+/** In the app list reply: the Apps panel controls that this phone cannot serve, with the error a click would get. */
+export type UnavailableControls = { [Control in (typeof PANEL_CONTROLS)[number]]?: { error: string; message: string } };
+
+/** A bad entry is dropped: the server decides again on the click. */
+export function parseUnavailable(value: unknown): UnavailableControls {
+  const found = (value as { unavailable?: Record<string, unknown> } | null)?.unavailable;
+  const out: UnavailableControls = {};
+  for (const control of PANEL_CONTROLS) {
+    try { if (found?.[control] !== undefined) out[control] = parsePhoneError(found[control]); } catch { /* The server decides. */ }
+  }
+  return out;
+}
+
+export type FormattedPhoneError = {
+  status: number;
+  /** `fix` is for an agent (lib/agent-help.ts). */
+  body: { error: string; message: string; fix?: Fix };
+};
+
+/**
+ * Formats an Apps unavailability error from a feature check without running permission or capability lookups.
+ * Keeps unsupported actions, outdated runners and failed checks distinct: each needs a different next step.
+ */
+export function formatAppsActionError({ phoneId, action, reason, alternative }: AppsActionErrorInput): FormattedPhoneError {
+  if (reason === "outdated") {
+    return { status: 503, body: { error: "runner_update_required", message: runnerUpdateMessage(phoneId, action) } };
+  }
+  if (reason === "unknown") {
+    return { status: 502, body: { error: "connection_unavailable", message: "Emuly could not check what this phone supports, so nothing was done. Try again in a few seconds." } };
+  }
+  const suggestion = alternative?.trim();
+  return {
+    status: 422,
+    body: {
+      error: "unsupported_action",
+      message: suggestion ? `${action} is not supported on this phone. ${suggestion}` : `${action} is not supported on this phone.`,
+    },
+  };
 }
 
 export function parseRunnerUpdate(value: unknown): { status: "ready" | "working" } {

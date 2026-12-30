@@ -31,6 +31,7 @@ The body is optional. The defaults are `bot` (720 px long side, 30 fps) and `con
 - The socket closes after `max_seconds`, with code 4002 (direct) or 1012 (relay). Get a new URL
   and connect again.
 - `409 phone_not_ready`: follow its `fix`. `503 runner_update_required`: follow its message.
+  `422 unsupported_action`: this phone has no live feed, and an update does not add it. Use screenshots.
 
 ## 2. What the socket sends
 

@@ -6,6 +6,7 @@ import { ANDROID_VERSION, DEFAULT_PLAY_STORE, PHONE_HOST } from "../shared/phone
 import { PHONE_IMAGES, phoneImage } from "../shared/phone-images.ts";
 import { formCreation, resolveCreation } from "./creation.ts";
 import { templateRepository } from "./phone-template.ts";
+import { installedImage } from "../../phone/runner/health.mjs";
 
 const read = (file: string) => readFileSync(new URL("../../" + file, import.meta.url), "utf8");
 
@@ -32,7 +33,6 @@ test("the defaults and every preset with either image work in the form and API",
 test("the images, machine and Android release agree with setup, prebuild, devcontainers and runner", () => {
   const setup = read("phone/scripts/setup.sh");
   const prebuild = read("phone/scripts/prebuild.sh");
-  const runner = read("phone/runner/runner.mjs");
   assert.equal(setup.match(/^IMAGE_STANDARD="([^"]+)"/m)?.[1], PHONE_IMAGES.standard.image);
   assert.equal(setup.match(/^IMAGE_PLAYSTORE="([^"]+)"/m)?.[1], PHONE_IMAGES.playStore.image);
   const images = Object.values(PHONE_IMAGES).map(entry => entry.image).sort();
@@ -40,11 +40,11 @@ test("the images, machine and Android release agree with setup, prebuild, devcon
     assert.deepEqual([...new Set(script.match(/system-images;android-\d+;\w+;x86_64/g))].sort(), images);
   }
   assert.equal(ANDROID_VERSION, 16);
-  assert.ok(runner.includes("api_level: 36"));
-  assert.ok(runner.includes("google_apis_playstore"));
   for (const play of [false, true]) {
     const { image, devcontainerPath } = phoneImage(play);
     assert.equal(image, "system-images;android-36;google_apis" + (play ? "_playstore" : "") + ";x86_64");
+    // The runner reads both values from the path of the installed image and sends them in /health.
+    assert.deepEqual(installedImage(`image.sysdir.1=${image.replaceAll(";", "/")}/`), { apiLevel: 36, playStore: play });
     const container = JSON.parse(read(devcontainerPath).replace(/^\s*\/\/.*$/gm, ""));
     assert.ok(container.onCreateCommand.includes("EMULY_IMAGE='" + image + "'"));
     assert.deepEqual(container.hostRequirements, {

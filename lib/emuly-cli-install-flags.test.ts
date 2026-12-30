@@ -27,6 +27,8 @@ test("install preserves flags through chunks and every single APK fallback", () 
           const input = JSON.parse(init.body);
           console.error("CREATE " + init.body);
           if (mode === "old runner") return Response.json({error:"runner_update_required",message:"Update the phone runner."},{status:503});
+          if (mode === "unsupported") return Response.json({error:"unsupported_action",message:"Uploading an APK is not supported on this phone. Install the app from a public HTTPS link instead.",
+            fix:{method:"POST",path:"/v1/phones/phone/app-installs",body:{source:"url"}}},{status:422});
           return Response.json({id:"op",cached:true,stage:"uploading",...(mode === "old server" ? {} : input)});
         }
         if (path.endsWith("/cancel")) {console.error("CANCEL"); return Response.json({});}
@@ -34,7 +36,7 @@ test("install preserves flags through chunks and every single APK fallback", () 
         throw new Error(path);
       };
     `);
-    for (const mode of ["large", "unavailable", "failed PUT", "413", "old server", "old runner"]) {
+    for (const mode of ["large", "unavailable", "failed PUT", "413", "old server", "old runner", "unsupported"]) {
       const size = (["unavailable", "failed PUT", "413"].includes(mode) ? 5 : 17) * 1024 * 1024;
       truncateSync(apk, size);
       const { status, stderr } = spawnSync(process.execPath,
@@ -43,7 +45,12 @@ test("install preserves flags through chunks and every single APK fallback", () 
       const input = JSON.parse(stderr.match(/CREATE (.+)/)?.[1] ?? "null");
       assert.deepEqual([input?.totalBytes, input?.grantPermissions, input?.abi, input?.allowDowngrade],
         [size, true, "arm64-v8a", true], mode + stderr);
-      if (mode.startsWith("old")) {
+      if (mode === "unsupported") {
+        assert.equal(status, 1);
+        assert.match(stderr, /not supported on this phone\. Install the app from a public HTTPS link instead/);
+        assert.match(stderr, /next: POST \/v1\/phones\/phone\/app-installs/);
+        assert.doesNotMatch(stderr, /update|COMPLETE/, "an update does not help");
+      } else if (mode.startsWith("old")) {
         assert.equal(status, 1);
         assert.match(stderr, /update/i);
         if (mode === "old server") assert.match(stderr, /CANCEL/);

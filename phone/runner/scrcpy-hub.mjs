@@ -82,7 +82,7 @@ const endTouch = (input, size) => size && (input.width !== size.width || input.h
 
 /**
  * @param {{ open: (quality: string) => Promise<any>, share?: boolean, lingerMs?: number,
- *   switchLingerMs?: number, now?: () => number, capabilities?: string[] }} options
+ *   switchLingerMs?: number, now?: () => number, capabilities?: string[], onInput?: (input: any) => void }} options
  * open(quality) resolves to a session (see openScrcpy) that emits "packet", "device" and "close".
  * share=false gives every viewer its own session that ends with it (the old behaviour).
  */

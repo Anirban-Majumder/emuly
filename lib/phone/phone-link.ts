@@ -295,7 +295,9 @@ export function createEmulyLinks({ token, tunnel, activity, observations, fetch:
           redirect: "manual", cache: "no-store", signal: AbortSignal.any(signals) });
         if (!response.headers.get("content-type")?.includes("application/json")) {
           await response.body?.cancel();
-          return Response.json({ error: "runner_update_required", message: runnerUpdateMessage(phone.id, "Apps") }, { status: 503 });
+          // The feature check passed, so the runner has this route. A page that is not JSON comes from GitHub's port
+          // proxy: an update cannot help, and the phone may or may not have done the work.
+          return Response.json({ error: "connection_unavailable", message: "Phone connection unavailable. Refresh status before retrying." }, { status: 502 });
         }
         const reader = response.body?.getReader();
         if (!reader) throw new Error("Empty Apps response");

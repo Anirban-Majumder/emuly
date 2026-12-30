@@ -11,6 +11,8 @@ export type RunnerHealth = {
   busy?: { viewers?: number; links?: number; work?: number; idle_ms?: number };
   /** From runner 81 (phone/runner/host-info.mjs). Null when the runner is not sure. */
   image_version?: number | null; disk_free_mb?: number | null; disk_total_mb?: number | null;
+  /** Newer runners (phone/runner/health.mjs). Absent: unknown, never "not booted" or a default image. */
+  device?: { state?: string; reason?: string }; configuration?: { play_store?: boolean; api_level?: number };
 };
 
 /** An integer in [min, max], else null. /health is external data: never trust its types. */
@@ -143,7 +145,7 @@ export function createRunnerUpdater({ database, version, scripts, health, androi
   const saveDisk = `(?2 IS NOT NULL AND (${newerImage} OR disk_free_mb IS NULL OR abs(disk_free_mb - ?2) > 256
     OR disk_checked_at IS NULL OR disk_checked_at < ?6))`;
 
-  // TODO: Log why Android fails after it was ready. Today /health only says booted: false, so the cause is lost.
+  // TODO: Log why Android fails after it was ready. Today /health only says android_not_answering, so the cause is lost.
   // The runner should report what failed (the emulator process with its exit code, the Android system, or one app)
   // and the package in front, then save it as an event here. Never log screen text or app data.
   // Failures during a boot have their own TODO in phone-mutations.ts.

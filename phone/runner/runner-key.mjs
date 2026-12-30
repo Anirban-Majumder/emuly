@@ -8,7 +8,7 @@
 // - A key file that exists but is unreadable or malformed fails closed: every request except /health gets 401,
 //   and /health reports key "invalid", so Emuly runs setup again and writes a good file.
 // - GET /health stays open: the setup script calls it with curl. It returns the runner version, busy counts,
-//   and an 8-hex fingerprint of the key (32 bits of a hash of a 256-bit key) so Emuly can see a stale key.
+//   device state (known words only, see health.mjs) and an 8-hex fingerprint of the key (32 bits of a hash of a 256-bit key) so Emuly can see a stale key.
 // - It blocks callers that reach 127.0.0.1:8790 without the key, such as an app inside the emulator
 //   (10.0.2.2 is the host loopback) or another process in the codespace that cannot read the file.
 //   It does not block code that runs as the codespace user, which can read the file.
